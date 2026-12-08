@@ -220,12 +220,12 @@ class TenantManager:
         if self.idle_guard_backend not in {'sqlite', 'http'}:
             raise ValueError('Invalid workspace idle guard backend')
         self.idle_probe_url = None
+        self.idle_probe_target = None
         self.idle_database = None
         if self.idle_seconds:
             if self.idle_guard_backend == 'http':
                 self.idle_probe_url = config.get('idle_probe_url')
-                if self.idle_probe_url != 'http://127.0.0.1:18131/health/idle':
-                    raise ValueError('Workspace idle probe requires the fixed local API')
+                self.idle_probe_target = self._parse_idle_probe(self.idle_probe_url)
             else:
                 if config.get('idle_probe_url') is not None:
                     raise ValueError('Conflicting workspace idle guard configuration')
@@ -243,6 +243,25 @@ class TenantManager:
             raise ValueError('Invalid workspace memory admission budget')
         self.workspace_memory_counters = {'blocked_capacity': 0, 'blocked_unknown': 0}
         self.workspace_memory_last_current_bytes = None
+
+    @staticmethod
+    def _parse_idle_probe(value):
+        """Accept only a loopback HTTP /health/idle probe; the port comes from the config.
+
+        Staging and production run separate backends on different ports, so the port
+        must never be hardcoded here: the probe has to follow idle_probe_url.
+        """
+        try:
+            parts = urlsplit(value or '')
+            port = parts.port
+        except (TypeError, ValueError):
+            raise ValueError('Workspace idle probe requires the fixed local API') from None
+        if (parts.scheme != 'http' or parts.hostname != '127.0.0.1'
+                or port is None or not 1 <= port <= 65535
+                or parts.path != '/health/idle' or parts.query or parts.fragment
+                or parts.username is not None or parts.password is not None):
+            raise ValueError('Workspace idle probe requires the fixed local API')
+        return ('127.0.0.1', port, '/health/idle')
 
     def _check_workspace_memory_admission(self):
         """Only gate a new launch; existing workspaces and running tasks stay owned."""
@@ -362,10 +381,13 @@ class TenantManager:
     def backend_idle(self):
         """Fail closed for unfinished work; an explicit HTTP guard never uses SQLite."""
         if self.idle_guard_backend == 'http':
+            if self.idle_probe_target is None:
+                return None
             connection = None
             try:
-                connection = http.client.HTTPConnection('127.0.0.1', 18131, timeout=2)
-                connection.request('GET', '/health/idle', headers={'Accept': 'application/json'})
+                host, port, path = self.idle_probe_target
+                connection = http.client.HTTPConnection(host, port, timeout=2)
+                connection.request('GET', path, headers={'Accept': 'application/json'})
                 response = connection.getresponse()
                 if response.status != 200:
                     return None

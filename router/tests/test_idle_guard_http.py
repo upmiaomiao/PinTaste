@@ -73,10 +73,25 @@ class RouterIdleHTTPTests(unittest.IsolatedAsyncioTestCase):
 
     def test_explicit_http_missing_or_changed_URL_never_falls_back(self):
         invalid = [None, '', 'http://127.0.0.1:18131/health/idle/', 'http://localhost:18131/health/idle',
-                   'http://127.0.0.1:8131/health/idle', 'https://127.0.0.1:18131/health/idle',
+                   'http://127.0.0.1/health/idle', 'https://127.0.0.1:18131/health/idle',
+                   'http://127.0.0.1:18131/idle', 'http://127.0.0.1:0/health/idle',
                    'http://127.0.0.1:18131/health/idle?x=1', 'http://user@127.0.0.1:18131/health/idle']
         for url in invalid:
             with self.assertRaises(ValueError): self.manager(idle_probe_url=url)
+
+    def test_probe_port_follows_config_and_is_never_hardcoded(self):
+        # Staging and production backends listen on different ports; a hardcoded port
+        # silently probes the other environment's backend and blocks all reaping.
+        for port in ['18131', '8131', '19131']:
+            manager = self.manager(idle_probe_url='http://127.0.0.1:%s/health/idle' % port)
+            self.assertEqual(manager.idle_probe_target, ('127.0.0.1', int(port), '/health/idle'))
+            connection, _ = self.connection()
+            with patch.object(http.client, 'HTTPConnection', return_value=connection) as factory:
+                self.assertIs(manager.backend_idle(), True)
+            factory.assert_called_once_with('127.0.0.1', int(port), timeout=2)
+            connection.request.assert_called_once_with('GET', '/health/idle',
+                headers={'Accept': 'application/json'})
+            connection.close.assert_called_once()
 
     def test_conflicting_or_unknown_selector_rejected(self):
         for selector in ['sqlite', 'unknown', True]:
