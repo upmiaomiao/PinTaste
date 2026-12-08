@@ -190,6 +190,160 @@ class Tenant:
     recovery_retirement: bool = False
 
 
+CAPACITY_TEXT = 'Workspace capacity is temporarily full'
+
+QUEUE_STATUS_PATH = '/queue/status'
+
+QUEUE_HTML = r"""<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
+<title>工作区排队中 · 无屿</title>
+<style>
+:root{--ink:#16202a;--muted:#66757f;--line:#e3e9ee;--accent:#1d6fd4;--accent-soft:#eaf2fd}
+*{box-sizing:border-box}
+html,body{height:100%}
+body{margin:0;display:grid;place-items:center;padding:24px;color:var(--ink);
+background:radial-gradient(120% 120% at 50% 0%,#f4f8fd 0%,#eef1f5 55%,#e9edf2 100%);
+font:400 15px/1.65 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",system-ui,sans-serif}
+.card{width:min(440px,100%);background:#fff;border:1px solid var(--line);border-radius:20px;
+padding:34px 32px 26px;box-shadow:0 18px 50px -28px rgba(22,32,42,.45)}
+.badge{display:inline-flex;align-items:center;gap:8px;font-size:12.5px;letter-spacing:.04em;
+color:var(--accent);background:var(--accent-soft);border-radius:999px;padding:5px 12px}
+.dot{width:7px;height:7px;border-radius:50%;background:var(--accent);animation:pulse 1.6s ease-in-out infinite}
+@keyframes pulse{0%,100%{opacity:.35;transform:scale(.85)}50%{opacity:1;transform:scale(1)}}
+h1{font-size:21px;line-height:1.35;margin:18px 0 6px;font-weight:600}
+p.hint{margin:0;color:var(--muted);font-size:14px}
+.ticket{margin:24px 0 20px;padding:16px 20px;border:1px dashed var(--line);border-radius:14px;
+display:flex;align-items:baseline;gap:12px;background:#fbfcfe}
+.ticket .n{font-size:40px;font-weight:650;letter-spacing:-.02em;font-variant-numeric:tabular-nums;color:var(--accent)}
+.ticket .t{font-size:14px;color:var(--muted)}
+.ticket .t b{color:var(--ink)}
+dl{margin:0;display:grid;grid-template-columns:1fr 1fr;gap:10px 18px}
+dl div{display:flex;justify-content:space-between;gap:8px;font-size:13.5px;padding-bottom:8px;border-bottom:1px solid #f0f3f6}
+dt{color:var(--muted)}
+dd{margin:0;font-variant-numeric:tabular-nums;font-weight:600}
+.foot{margin:20px 0 0;font-size:12.5px;color:#8b98a2;display:flex;justify-content:space-between;align-items:center;gap:12px}
+button{font:inherit;font-size:12.5px;color:var(--accent);background:none;border:1px solid var(--line);
+border-radius:8px;padding:5px 12px;cursor:pointer}
+button:hover{border-color:#c6d6e6}
+button[disabled]{opacity:.5;cursor:default}
+</style>
+</head>
+<body>
+<main class="card">
+  <span class="badge"><span class="dot"></span>正在排队</span>
+  <h1>工作区已满，正在为你排队</h1>
+  <p class="hint">同时使用的人数到了上限。位置空出后会自动进入，不需要手动刷新。</p>
+  <div class="ticket">
+    <span class="n" id="ahead">—</span>
+    <span class="t">人在你前面<br><b id="pos">你的位置 —</b></span>
+  </div>
+  <dl>
+    <div><dt>当前在用</dt><dd id="working">—</dd></div>
+    <div><dt>工作区上限</dt><dd id="capacity">—</dd></div>
+    <div><dt>排队人数</dt><dd id="waiting">—</dd></div>
+    <div><dt>空位</dt><dd id="free">—</dd></div>
+  </dl>
+  <p class="foot"><span id="state">正在获取队列信息…</span><button id="retry" type="button">立即重试</button></p>
+</main>
+<script>
+(function(){
+  var initial = __QUEUE__;
+  var base = location.pathname.replace(/\/?$/, '/');
+  var statusUrl = base + 'queue/status';
+  var timer = null, failures = 0;
+  function el(id){ return document.getElementById(id); }
+  function paint(state){
+    el('ahead').textContent = state.ahead;
+    el('pos').textContent = '你的位置 第 ' + state.position + ' 位';
+    el('working').textContent = state.working + ' / ' + state.capacity;
+    el('capacity').textContent = state.capacity + ' 个';
+    el('waiting').textContent = state.waiting + ' 人';
+    el('free').textContent = state.free + ' 个';
+  }
+  function schedule(ms){ clearTimeout(timer); timer = setTimeout(tick, ms); }
+  function tick(){
+    fetch(statusUrl, {headers: {'Accept': 'application/json'}, cache: 'no-store', credentials: 'same-origin'})
+      .then(function(response){
+        if (response.status === 401) { location.reload(); return null; }
+        if (!response.ok) { throw new Error('status ' + response.status); }
+        return response.json();
+      })
+      .then(function(state){
+        if (!state) { return; }
+        failures = 0;
+        paint(state);
+        el('state').textContent = '已同步 · ' + new Date().toLocaleTimeString('zh-CN', {hour12: false});
+        if (state.admitted) {
+          el('state').textContent = '有空位了，正在进入…';
+          location.reload();
+          return;
+        }
+        schedule(3000);
+      })
+      .catch(function(){
+        failures += 1;
+        el('state').textContent = '网络不稳定，正在重试…';
+        schedule(Math.min(15000, 3000 * failures));
+      });
+  }
+  el('retry').addEventListener('click', function(){
+    el('retry').disabled = true;
+    location.reload();
+  });
+  paint(initial);
+  schedule(1200);
+})();
+</script>
+</body>
+</html>"""
+
+
+class WaitRoom:
+    """Ordered waiting room for accounts that arrive when every workspace slot is taken.
+
+    This decides only what a browser is shown while it waits: a slot is still handed out
+    by the normal TenantManager.resolve() path, never here. Entries expire when the page
+    stops polling so a closed tab cannot hold a place in the queue forever.
+    """
+
+    def __init__(self, capacity, in_use, keepalive_seconds=45.0, clock=None):
+        if not callable(capacity) or not callable(in_use):
+            raise TypeError('Wait room needs live capacity providers')
+        if not isinstance(keepalive_seconds, (int, float)) or not 10 <= keepalive_seconds <= 600:
+            raise ValueError('Invalid wait room keepalive')
+        self.capacity = capacity
+        self.in_use = in_use
+        self.keepalive_seconds = float(keepalive_seconds)
+        self.clock = clock or time.monotonic
+        self.waiting = {}
+
+    def _prune(self, now):
+        for key in [key for key, seen in self.waiting.items() if now - seen > self.keepalive_seconds]:
+            self.waiting.pop(key, None)
+
+    def free(self):
+        return max(0, int(self.capacity()) - int(self.in_use()))
+
+    def state(self, ident):
+        """Position is 1-based; polling is what keeps the place alive."""
+        now = self.clock()
+        self._prune(now)
+        self.waiting[ident] = now
+        ordered = list(self.waiting)
+        position = ordered.index(ident) + 1
+        free = self.free()
+        return {'position': position, 'ahead': position - 1, 'waiting': len(ordered),
+            'working': int(self.in_use()), 'capacity': int(self.capacity()), 'free': free,
+            'admitted': free > 0 and position <= free}
+
+    def leave(self, ident):
+        self.waiting.pop(ident, None)
+
+
 def probe_workspace_port(port):
     """Reject live listeners while permitting POSIX TCP TIME_WAIT after restart."""
     with socket.socket() as probe:
@@ -995,6 +1149,10 @@ def create_app(config, *, resolver=None):
     manager = resolver or TenantManager(config)
     named_workspaces = NamedWorkspaces(config.get('tenant_root') or getattr(manager, 'root', None),
         config.get('max_workspaces_per_tenant', 100))
+    room = WaitRoom(lambda: config['max_tenants'],
+        lambda: sum(1 for tenant in getattr(manager, 'tenants', {}).values()
+            if not getattr(tenant, 'legacy', False)),
+        config.get('queue_keepalive_seconds', 45.0))
     public = urlsplit(config['public_origin'])
     if public.scheme != 'https' and not config.get('testing'):
         raise ValueError('The public origin must use HTTPS')
@@ -1186,6 +1344,55 @@ def create_app(config, *, resolver=None):
             return tenant
         return await manager.resolve(user, token)
 
+    verification_cache = {}
+
+    async def identify(request):
+        """Verify the browser account for the queue endpoint without launching a workspace."""
+        cookies = SimpleCookie()
+        try:
+            cookies.load(request.headers.get('Cookie', ''))
+        except Exception:
+            raise web.HTTPUnauthorized(text='Authentication required') from None
+        actor = cookies.get('banana_staging_auth_token')
+        authorization = request.headers.get('Authorization', '')
+        bearer = authorization[7:] if authorization.startswith('Bearer ') else ''
+        token = actor.value if actor else bearer
+        if not token or len(token) > 16384 or any(character.isspace() for character in token):
+            raise web.HTTPUnauthorized(text='Authentication required')
+        now = time.monotonic()
+        for stale in [key for key, (expires, _) in verification_cache.items() if expires <= now]:
+            verification_cache.pop(stale, None)
+        digest = hashlib.sha256(token.encode('utf-8')).hexdigest()
+        cached = verification_cache.get(digest)
+        if cached is not None:
+            return cached[1]
+        user, _ = await authenticated_user(token)
+        if user is None:
+            raise web.HTTPUnauthorized(text='Authentication required')
+        if len(verification_cache) >= 4096:
+            verification_cache.clear()
+        verification_cache[digest] = (now + 10, user)
+        return user
+
+    async def workspace_queue(request):
+        user = await identify(request)
+        ident = user.get('id')
+        try:
+            if str(uuid.UUID(ident)) != ident:
+                raise ValueError()
+        except (ValueError, TypeError, AttributeError):
+            raise web.HTTPForbidden(text='Invalid account identity') from None
+        state = room.state(ident)
+        if state['admitted']:
+            room.leave(ident)
+        return web.json_response(state, headers={'Cache-Control': 'no-store', 'Retry-After': '3'})
+
+    def waiting_response(ident):
+        state = room.state(ident)
+        return web.Response(status=503, content_type='text/html', charset='utf-8',
+            headers={'Cache-Control': 'no-store', 'Retry-After': '3'},
+            text=QUEUE_HTML.replace('__QUEUE__', json.dumps(state, ensure_ascii=False)))
+
     async def create_named_workspace(request):
         tenant = await authenticate(request)
         if request.content_type != 'application/json':
@@ -1280,7 +1487,16 @@ def create_app(config, *, resolver=None):
     async def proxy(request):
         active_response = None
         try:
-            tenant = await authenticate(request)
+            try:
+                tenant = await authenticate(request)
+            except web.HTTPServiceUnavailable as error:
+                ident = request.get('verified_work_user_id')
+                if (error.text == CAPACITY_TEXT and ident and request.method in {'GET', 'HEAD'}
+                        and not request.path.startswith('/api/')
+                        and not agent_path(request.path)
+                        and 'text/html' in request.headers.get('Accept', '')):
+                    return waiting_response(ident)
+                raise
             agent = agent_path(request.path)
             path = request.path.removeprefix('/ppt-agent') if agent else request.path
             if request.headers.get('Upgrade', '').lower() == 'websocket':
@@ -1354,6 +1570,7 @@ def create_app(config, *, resolver=None):
 
     app.router.add_get('/__internal/activity', activity)
     app.router.add_get('/__internal/identity/history',identity_history)
+    app.router.add_get(QUEUE_STATUS_PATH, workspace_queue)
     app.router.add_post('/api/workspace/named', create_named_workspace)
     app.router.add_route('*', '/{all:.*}', proxy)
     return app
