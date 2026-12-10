@@ -63,20 +63,87 @@ def cgroup_reclaimable_file(current):
         return 0
 
 
-def memory_admission(config):
+# op209: glibc keeps freed heap pages inside its per-thread arenas. The worker runs
+# hundreds of short-lived page/IO threads, so after a busy day the process held ~3 GB
+# RSS while malloc reported only ~0.4 GB in use. memory.current counts those cached
+# pages, the admission check saw "full", and with nothing running nothing ever freed
+# them: every new job waited forever (2026-12-10). Returning free pages is safe at any
+# time; it never touches memory that is still in use.
+_TRIM_LOCK = threading.Lock()
+_TRIM_STATE = {'last': 0.0, 'count': 0, 'released_bytes': 0}
+_TRIM_MIN_INTERVAL = 30.0
+
+
+def _libc_malloc_trim():
+    """Return the C library's free heap pages to the kernel. None when unsupported."""
+    import ctypes
+    import ctypes.util
+    name = ctypes.util.find_library('c')
+    if not name:
+        return None
+    function = getattr(ctypes.CDLL(name), 'malloc_trim', None)
+    if function is None:
+        return None
+    function.argtypes = [ctypes.c_size_t]
+    function.restype = ctypes.c_int
+    return function(0)
+
+
+def release_free_heap(clock=None):
+    """Give cached-but-free heap back to the kernel, at most once per 30 seconds."""
+    import time
+    now = (clock or time.monotonic)()
+    with _TRIM_LOCK:
+        if _TRIM_STATE['count'] and now - _TRIM_STATE['last'] < _TRIM_MIN_INTERVAL:
+            return False
+        _TRIM_STATE['last'] = now
+        try:
+            before = cgroup_memory_current()
+        except (OSError, ValueError, StopIteration):
+            before = None
+        try:
+            if _libc_malloc_trim() is None:
+                return False
+        except (OSError, AttributeError, ValueError):
+            return False
+        _TRIM_STATE['count'] += 1
+        if before is not None:
+            try:
+                _TRIM_STATE['released_bytes'] += max(0, before - cgroup_memory_current())
+            except (OSError, ValueError, StopIteration):
+                pass
+        return True
+
+
+def _measure_admission(high, reserve):
+    try:
+        current = cgroup_memory_current()
+    except (OSError, ValueError, StopIteration):
+        return None
+    reclaimable = cgroup_reclaimable_file(current)
+    working_set = current - reclaimable
+    return current, reclaimable, working_set, working_set + max(0, reserve) <= high
+
+
+def memory_admission(config, *, trim=True):
     high = int(config.get('WUYU_WORKFLOW_MEMORY_HIGH_BYTES', 0))
     reserve = int(config.get('WUYU_WORKFLOW_MEMORY_RESERVE_BYTES', 0))
     if high <= 0:
         return {'allowed': True, 'reason': 'disabled'}
-    try:
-        current = cgroup_memory_current()
-    except (OSError, ValueError, StopIteration):
+    measured = _measure_admission(high, reserve)
+    if measured is None:
         return {'allowed': False, 'reason': 'memory_state_unknown'}
-    reclaimable = cgroup_reclaimable_file(current)
-    working_set = current - reclaimable
-    allowed = working_set + max(0, reserve) <= high
+    trimmed = False
+    if not measured[3] and trim and release_free_heap():
+        # Over the line: first hand free heap back, then judge real usage only.
+        trimmed = True
+        measured = _measure_admission(high, reserve)
+        if measured is None:
+            return {'allowed': False, 'reason': 'memory_state_unknown'}
+    current, reclaimable, working_set, allowed = measured
     return {'allowed': allowed,
             'reason': 'available' if allowed else 'memory_wait',
+            **({'heap_trimmed': True} if trimmed else {}),
             'current_bytes': current, 'working_set_bytes': working_set,
             'reclaimable_file_bytes': reclaimable,
             'admission_bytes': high, 'reserve_bytes': reserve}

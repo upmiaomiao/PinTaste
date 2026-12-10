@@ -230,12 +230,119 @@ class MemoryAdmissionTests(unittest.TestCase):
                 self.assertEqual(resource.memory_admission({'WUYU_WORKFLOW_MEMORY_HIGH_BYTES':3000}),{'allowed':False,'reason':'memory_state_unknown'})
 
 
+class HeapTrimAdmissionTests(unittest.TestCase):
+    """op209: freed-but-cached heap must never block an idle worker forever."""
+    CONFIG={'WUYU_WORKFLOW_MEMORY_HIGH_BYTES':3000,'WUYU_WORKFLOW_MEMORY_RESERVE_BYTES':100}
+
+    def setUp(self):
+        resource._TRIM_STATE.update(last=0.0,count=0,released_bytes=0)
+        self.addCleanup(resource._TRIM_STATE.update,last=0.0,count=0,released_bytes=0)
+        reclaimable=patch.object(resource,'cgroup_reclaimable_file',return_value=0)
+        reclaimable.start();self.addCleanup(reclaimable.stop)  # Python 3.10 image: no enterContext
+
+    def test_over_the_line_trims_then_admits_on_real_usage(self):
+        # Before trim the cgroup counts 3.4 GB of cached arenas; after trim 2.0 GB is real.
+        readings=iter([3400,3400,2000,2000])
+        with patch.object(resource,'cgroup_memory_current',side_effect=lambda:next(readings)), \
+             patch.object(resource,'_libc_malloc_trim',return_value=1) as trim:
+            value=resource.memory_admission(self.CONFIG)
+        self.assertTrue(value['allowed']);self.assertEqual(value['reason'],'available')
+        self.assertTrue(value['heap_trimmed']);self.assertEqual(value['current_bytes'],2000)
+        trim.assert_called_once_with()
+        self.assertEqual(resource._TRIM_STATE['released_bytes'],1400)
+
+    def test_really_full_memory_still_waits_after_trim(self):
+        with patch.object(resource,'cgroup_memory_current',return_value=3400), \
+             patch.object(resource,'_libc_malloc_trim',return_value=0):
+            value=resource.memory_admission(self.CONFIG)
+        self.assertFalse(value['allowed']);self.assertEqual(value['reason'],'memory_wait')
+        self.assertTrue(value['heap_trimmed'])
+
+    def test_under_the_line_never_trims(self):
+        with patch.object(resource,'cgroup_memory_current',return_value=1000), \
+             patch.object(resource,'_libc_malloc_trim',side_effect=AssertionError('no trim needed')):
+            value=resource.memory_admission(self.CONFIG)
+        self.assertTrue(value['allowed']);self.assertNotIn('heap_trimmed',value)
+
+    def test_trim_is_rate_limited_so_the_350ms_scheduler_loop_cannot_spin_on_it(self):
+        clock=[100.0]
+        with patch.object(resource,'cgroup_memory_current',return_value=3400), \
+             patch.object(resource,'_libc_malloc_trim',return_value=0) as trim, \
+             patch('time.monotonic',side_effect=lambda:clock[0]):
+            for _ in range(50):resource.memory_admission(self.CONFIG)
+            self.assertEqual(trim.call_count,1)
+            clock[0]+=resource._TRIM_MIN_INTERVAL+.1
+            resource.memory_admission(self.CONFIG)
+            self.assertEqual(trim.call_count,2)
+
+    def test_platform_without_malloc_trim_keeps_the_original_decision(self):
+        with patch.object(resource,'cgroup_memory_current',return_value=3400), \
+             patch.object(resource,'_libc_malloc_trim',return_value=None):
+            value=resource.memory_admission(self.CONFIG)
+        self.assertFalse(value['allowed']);self.assertEqual(value['reason'],'memory_wait')
+        self.assertNotIn('heap_trimmed',value)
+
+    def test_trim_failure_never_raises_into_the_scheduler(self):
+        for error in (OSError('synthetic'),AttributeError('synthetic'),ValueError('synthetic')):
+            resource._TRIM_STATE.update(last=0.0,count=0)
+            with patch.object(resource,'cgroup_memory_current',return_value=3400), \
+                 patch.object(resource,'_libc_malloc_trim',side_effect=error):
+                self.assertEqual(resource.memory_admission(self.CONFIG)['reason'],'memory_wait')
+
+    def test_cgroup_vanishing_after_trim_is_unknown_not_admitted(self):
+        readings=iter([3400,3400])
+        def read():
+            try:return next(readings)
+            except StopIteration:raise OSError('synthetic') from None
+        with patch.object(resource,'cgroup_memory_current',side_effect=read), \
+             patch.object(resource,'_libc_malloc_trim',return_value=1):
+            self.assertEqual(resource.memory_admission(self.CONFIG),{'allowed':False,'reason':'memory_state_unknown'})
+
+    def test_trim_can_be_disabled_by_caller(self):
+        with patch.object(resource,'cgroup_memory_current',return_value=3400), \
+             patch.object(resource,'_libc_malloc_trim',side_effect=AssertionError('caller opted out')):
+            self.assertEqual(resource.memory_admission(self.CONFIG,trim=False)['reason'],'memory_wait')
+
+    def test_real_libc_trim_runs_and_returns_heap(self):
+        if resource._libc_malloc_trim() is None:self.skipTest('no glibc malloc_trim here')
+        # Fill a worker-like thread arena with many small objects, free them, then trim.
+        holder=[]
+        def churn():
+            holder.append([bytearray(4096) for _ in range(20000)]);holder.clear()
+        threads=[threading.Thread(target=churn) for _ in range(8)]
+        for t in threads:t.start()
+        for t in threads:t.join()
+        self.assertIn(resource._libc_malloc_trim(),(0,1))
+
+    def test_finished_job_hands_heap_back_through_actual_lifecycle_code(self):
+        tree=ast.parse((SERVICES/'wuyu_workflow_lifecycle.py').read_text(encoding='utf-8'))
+        node=next(n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name=='_run_context')
+        calls=[]
+        ns={'release_free_heap':lambda:calls.append('trim')}
+        exec(compile(ast.Module(body=[node],type_ignores=[]),'actual_run_context_AST','exec'),ns)
+        owner=SimpleNamespace(app=SimpleNamespace(app_context=lambda:nullcontext()),_run=lambda ident:calls.append(ident))
+        ns['_run_context'](owner,'job-1');self.assertEqual(calls,['job-1','trim'])
+        def boom(ident):calls.append('boom');raise RuntimeError('synthetic job failure')
+        owner._run=boom
+        with self.assertRaisesRegex(RuntimeError,'synthetic job failure'):ns['_run_context'](owner,'job-2')
+        self.assertEqual(calls[-2:],['boom','trim'])
+        ns['release_free_heap']=lambda:(_ for _ in ()).throw(OSError('synthetic'))
+        owner._run=lambda ident:None
+        ns['_run_context'](owner,'job-3')  # a trim failure never fails the job
+
+
+IDLE_TERMINAL=SimpleNamespace(occupied=lambda:{},retry_due=lambda:None,register_claim=lambda job:None,mark_unknown=lambda *a:None)
+
 def lifecycle_functions():
     tree=ast.parse((SERVICES/'wuyu_workflow_lifecycle.py').read_text(encoding='utf-8'))
     wanted={'initialize_resources','_claim','_fair_queue','_schedule'}
     nodes=[n for n in tree.body if isinstance(n,(ast.FunctionDef,ast.AsyncFunctionDef)) and n.name in wanted]
     assert len(nodes)==len(wanted)
-    ns={'threading':threading,'memory_admission':resource.memory_admission}
+    ns={'threading':threading,'memory_admission':resource.memory_admission,
+        # op186 added these module-level dependencies; no maintenance scope and no terminal claims here.
+        'load_worker_admission_scope':lambda *a,**k:SimpleNamespace(status='unrestricted',allowed_job_ids=()),
+        'worker_admission_block_reason':lambda *a,**k:None,'worker_queue_block_reason':lambda *a,**k:None,
+        'TerminalPersistence':lambda ports:IDLE_TERMINAL,'TerminalPorts':lambda **k:SimpleNamespace(**k)}
     exec(compile(ast.Module(body=nodes,type_ignores=[]),'actual_lifecycle_AST','exec'),ns);return ns
 
 
@@ -263,41 +370,42 @@ class LifecycleWiringTests(unittest.TestCase):
             with self.assertRaises(ValueError):ns['initialize_resources'](owner,SimpleNamespace(config=config))
 
     def test_actor_hard_limit_prevents_claim_without_project_mutation(self):
-        ns=lifecycle_functions();job=SimpleNamespace(status='queued',actor_user_id='synthetic-A',project_id='synthetic-project')
+        ns=lifecycle_functions();job=SimpleNamespace(id='synthetic-job',status='queued',actor_user_id='synthetic-A',project_id='synthetic-project')
         filters=[]
         class Query:
             def filter_by(self,**kwargs):filters.append(kwargs);return self
-            def count(self):return 1
+            def all(self):return [SimpleNamespace(id='running-A',actor_user_id='synthetic-A')]
         job_model=SimpleNamespace(query=Query());ns['WuyuWorkflowJob']=job_model
         ns['db']=SimpleNamespace(session=SimpleNamespace(expire_all=lambda:None,get=lambda model,ident:job))
-        owner=SimpleNamespace(execution_mode='worker',app=SimpleNamespace(config={'WUYU_WORKFLOW_PER_ACTOR':1}),_ensure=lambda project:self.fail('actor-full must not touch project'))
+        owner=SimpleNamespace(terminal_owner=IDLE_TERMINAL,execution_mode='worker',app=SimpleNamespace(config={'WUYU_WORKFLOW_PER_ACTOR':1}),_ensure=lambda project:self.fail('actor-full must not touch project'))
         self.assertFalse(ns['_claim'](owner,'synthetic-job'))
-        self.assertEqual(filters,[{'status':'running','actor_user_id':'synthetic-A'}])
+        self.assertEqual(filters,[{'status':'running'}])  # op186: one running-jobs query, filtered per actor in code
 
     def test_unknown_memory_prevents_claim_before_actor_or_project(self):
-        ns=lifecycle_functions();job=SimpleNamespace(status='queued');ns['WuyuWorkflowJob']=object()
+        ns=lifecycle_functions();job=SimpleNamespace(id='synthetic-job',status='queued');ns['WuyuWorkflowJob']=object()
         ns['db']=SimpleNamespace(session=SimpleNamespace(expire_all=lambda:None,get=lambda model,ident:job))
-        owner=SimpleNamespace(execution_mode='worker',app=SimpleNamespace(config={'WUYU_WORKFLOW_MEMORY_HIGH_BYTES':3000}))
+        owner=SimpleNamespace(terminal_owner=IDLE_TERMINAL,execution_mode='worker',app=SimpleNamespace(config={'WUYU_WORKFLOW_MEMORY_HIGH_BYTES':3000}))
         with patch.object(resource,'cgroup_memory_current',side_effect=OSError('synthetic')):self.assertFalse(ns['_claim'](owner,'synthetic-job'))
 
     def test_scheduler_dispatches_at_most_twenty_then_preserves_other_queue(self):
-        ns=lifecycle_functions();waits=iter([False,True]);submitted=[];jobs=[SimpleNamespace(id=i) for i in range(25)]
-        owner=SimpleNamespace(stop_event=SimpleNamespace(wait=lambda duration:next(waits)),app=SimpleNamespace(config={},app_context=lambda:nullcontext()),future_lock=threading.Lock(),futures={},_fair_queue=lambda:jobs,_claim=lambda ident:True,_run_context=lambda ident:None)
+        ns=lifecycle_functions();waits=iter([False,True]);submitted=[]
+        ns['WuyuWorkflowJob']=SimpleNamespace(query=SimpleNamespace(filter_by=lambda **k:SimpleNamespace(all=lambda:[])));jobs=[SimpleNamespace(id=i) for i in range(25)]
+        owner=SimpleNamespace(terminal_owner=IDLE_TERMINAL,stop_event=SimpleNamespace(wait=lambda duration:next(waits)),app=SimpleNamespace(config={},app_context=lambda:nullcontext(),logger=SimpleNamespace(warning=lambda *a,**k:None)),future_lock=threading.Lock(),futures={},_fair_queue=lambda:jobs,_claim=lambda ident:True,_run_context=lambda ident:None)
         owner.executor=SimpleNamespace(_max_workers=20,submit=lambda fn,ident:submitted.append(ident) or SimpleNamespace(done=lambda:False))
         ns['_schedule'](owner);self.assertEqual(submitted,list(range(20)));self.assertEqual(len(owner.futures),20)
 
     def test_scheduler_memory_unknown_does_not_dispatch_or_claim(self):
         ns=lifecycle_functions();waits=iter([False,True])
-        owner=SimpleNamespace(stop_event=SimpleNamespace(wait=lambda duration:next(waits)),app=SimpleNamespace(config={'WUYU_WORKFLOW_MEMORY_HIGH_BYTES':3000},app_context=lambda:nullcontext()),_fair_queue=lambda:self.fail('memory-unknown must not plan queue'))
+        owner=SimpleNamespace(terminal_owner=IDLE_TERMINAL,stop_event=SimpleNamespace(wait=lambda duration:next(waits)),app=SimpleNamespace(config={'WUYU_WORKFLOW_MEMORY_HIGH_BYTES':3000},app_context=lambda:nullcontext(),logger=SimpleNamespace(warning=lambda *a,**k:None)),future_lock=threading.Lock(),futures={},_fair_queue=lambda:self.fail('memory-unknown must not plan queue'))
         with patch.object(resource,'cgroup_memory_current',side_effect=OSError('synthetic')):ns['_schedule'](owner)
 
     def test_fair_queue_actor_cap_does_not_place_second_job_or_running_actor(self):
         ns=lifecycle_functions()
-        rows=[SimpleNamespace(id='running-A',actor_user_id='A',status='running',created_at=0),
-              SimpleNamespace(id='queued-A',actor_user_id='A',status='queued',created_at=1),
-              SimpleNamespace(id='queued-B1',actor_user_id='B',status='queued',created_at=2),
-              SimpleNamespace(id='queued-B2',actor_user_id='B',status='queued',created_at=3),
-              SimpleNamespace(id='queued-C',actor_user_id='C',status='queued',created_at=4)]
+        rows=[SimpleNamespace(id='running-A',project_id='p-run',actor_user_id='A',status='running',created_at=0),
+              SimpleNamespace(id='queued-A',project_id='p-queued-A',actor_user_id='A',status='queued',created_at=1),
+              SimpleNamespace(id='queued-B1',project_id='p-queued-B1',actor_user_id='B',status='queued',created_at=2),
+              SimpleNamespace(id='queued-B2',project_id='p-queued-B2',actor_user_id='B',status='queued',created_at=3),
+              SimpleNamespace(id='queued-C',project_id='p-queued-C',actor_user_id='C',status='queued',created_at=4)]
         class Query:
             def __init__(self,items,actors=False):self.items=list(items);self.actors=actors
             def filter_by(self,**fields):return Query([j for j in self.items if all(getattr(j,k)==v for k,v in fields.items())],self.actors)
@@ -306,7 +414,7 @@ class LifecycleWiringTests(unittest.TestCase):
             def all(self):return [(j.actor_user_id,) for j in self.items] if self.actors else list(self.items)
         ns['WuyuWorkflowJob']=SimpleNamespace(actor_user_id='actor_column',created_at='created_column',query=Query(rows))
         ns['db']=SimpleNamespace(session=SimpleNamespace(query=lambda column:Query(rows,True)))
-        owner=SimpleNamespace(app=SimpleNamespace(config={'WUYU_WORKFLOW_PER_ACTOR':1}))
+        owner=SimpleNamespace(terminal_owner=IDLE_TERMINAL,app=SimpleNamespace(config={'WUYU_WORKFLOW_PER_ACTOR':1}))
         self.assertEqual([j.id for j in ns['_fair_queue'](owner)],['queued-B1','queued-C'])
         owner.app.config['WUYU_WORKFLOW_PER_ACTOR']=0
         self.assertEqual(len(ns['_fair_queue'](owner)),4)

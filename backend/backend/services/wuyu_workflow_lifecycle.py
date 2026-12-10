@@ -15,7 +15,7 @@ import threading
 from typing import Any, Callable
 
 from sqlalchemy import update
-from .wuyu_resource_limits import memory_admission
+from .wuyu_resource_limits import memory_admission, release_free_heap
 from workflow_execution import (worker_queue_block_reason, load_worker_admission_scope,
                                 worker_admission_block_reason)
 from .wuyu_page_execution import shutdown_page_executor
@@ -313,7 +313,15 @@ def _schedule(self):
 
 def _run_context(self, job_id):
     with self.app.app_context():
-        self._run(job_id)
+        try:
+            self._run(job_id)
+        finally:
+            # op209: a finished job's page/IO buffers are free but stay cached in
+            # glibc arenas; hand them back so the next admission sees real usage.
+            try:
+                release_free_heap()
+            except Exception:
+                pass
 
 
 def _heartbeat(self, job_id, done):

@@ -121,17 +121,27 @@ def reader_output_budget(segments, output_tokens, assets=None, data=None):
             'estimated_output_tokens': overhead + maximum * finding_tokens}
 
 
+def _visual_in_scope(asset, segments, ident):
+    """True when the picture sits on a page/paragraph/sheet of one of these segments."""
+    locations = asset.get('locations') or [{'source':asset.get('source',{})}]
+    return any(all((abs(s['source'].get(k, -1000000)-location['source'][k])<=4
+                    if k=='paragraph'else s['source'].get(k)==location['source'][k])
+                   for k in ('page','paragraph','sheet') if k in location.get('source',{}))
+               for location in locations for s in segments if s['material_id']==ident)
+
+
+def _segment_visuals(segment, visual_assets):
+    """Pictures one segment brings into its request: the same rule _reader_task applies."""
+    ident = segment['material_id']
+    return [asset for asset in (visual_assets or {}).get(ident,[]) if _visual_in_scope(asset,[segment],ident)]
+
+
 def _reader_task(segments, brief, assets, data, output_tokens, visual_assets=None):
     material_ids = list(dict.fromkeys(s['material_id'] for s in segments))
     visuals = []
     for ident in material_ids:
         for asset in (visual_assets or {}).get(ident,[]):
-            locations = asset.get('locations') or [{'source':asset.get('source',{})}]
-            scoped = any(all((abs(s['source'].get(k, -1000000)-location['source'][k])<=4
-                              if k=='paragraph'else s['source'].get(k)==location['source'][k])
-                             for k in ('page','paragraph','sheet') if k in location.get('source',{}))
-                         for location in locations for s in segments if s['material_id']==ident)
-            if scoped:visuals.append(asset)
+            if _visual_in_scope(asset, segments, ident):visuals.append(asset)
     result = {'segments': list(segments), 'brief': deepcopy(brief),
             'asset_catalog': {m: assets.get(m, []) for m in material_ids},
             'data_catalog': {m: data.get(m, []) for m in material_ids},
@@ -315,6 +325,14 @@ def prepare_reading(materials, brief, config, cancel_check=None):
                     +estimate_tokens(encoded(assets))+estimate_tokens(encoded(data))
                     +sum(1536*len(values)for values in visuals.values()))
     group_estimate = fixed_estimate
+    # op209: a group is also bounded by the request body its images need. Token
+    # estimates count 1536 per image whatever its size, so 28 full-page scans
+    # (55 MB of base64) were packed into one request that reader_images() then
+    # refused before sending. Measure each image with the dispatch encoder.
+    from .wuyu_reading_visuals import (MAX_IMAGES_PER_REQUEST, visual_transport_budget,
+                                       visual_transport_cost)
+    transport_budget = visual_transport_budget(brief)
+    group_visuals = {}
     def append_group():
         if not group:return
         task = _reader_task(group, brief, assets, data, policy['output_tokens'],visuals)
@@ -329,9 +347,17 @@ def prepare_reading(materials, brief, config, cancel_check=None):
                                      if any(s['source'].get('visual_only')for s in group)else{})})
         task['input_tokens'] = reader_input_tokens(task)
         fail(task['input_tokens'] <= policy['input_tokens'], 'reading_budget_invalid', '图文阅读任务超过已配置上下文预算，尚未调用模型。')
-        tasks.append(task);group.clear()
+        tasks.append(task);group.clear();group_visuals.clear()
     for segment in segments:
         check_cancel(cancel_check)
+        own = {a['id']:a for a in _segment_visuals(segment, visuals)}
+        added = {ident:a for ident,a in own.items() if ident not in group_visuals}
+        if group and added:
+            cost = {ident:visual_transport_cost(a, config) for ident,a in added.items()}
+            used = sum(visual_transport_cost(a, config) for a in group_visuals.values())
+            if (used + sum(cost.values()) > transport_budget
+                    or len(group_visuals) + len(added) > MAX_IMAGES_PER_REQUEST):
+                append_group();group_estimate = fixed_estimate
         # Linear admission until near the threshold; do not repeatedly rebuild
         # and tokenize a growing million-token JSON document per paragraph.
         group_estimate += estimate_tokens(segment['text']) + 200
@@ -340,7 +366,7 @@ def prepare_reading(materials, brief, config, cancel_check=None):
             candidate = _reader_task(group + [segment], brief, assets, data, policy['output_tokens'],visuals)
             if group and reader_input_tokens(candidate) > batch_limit:
                 append_group();group_estimate = fixed_estimate + estimate_tokens(segment['text']) + 200
-        group.append(segment)
+        group.append(segment);group_visuals.update(own)
     append_group()
     check_cancel(cancel_check)
     mode = 'parallel' if len(tasks) > 1 else 'single'
