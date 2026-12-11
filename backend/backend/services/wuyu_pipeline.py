@@ -283,6 +283,27 @@ def with_template_content_isolation(prompt, refs):
         value['task'] = value.get('task', '') + TEMPLATE_CONTENT_ISOLATION_TASK
     return json.dumps(value, ensure_ascii=False)
 
+_CIRCLED = '①②③④⑤⑥⑦⑧⑨⑩'
+_CN_ORDINAL = '一二三四五六七八九十'
+
+
+def strip_positional_ordinal(point, position):
+    """'① 预处理…' at position 1 -> '预处理…'. Leaves the text alone unless the marker IS its position."""
+    if not isinstance(point, str) or not 1 <= position <= 10:
+        return point
+    text = point.lstrip()
+    markers = (_CIRCLED[position - 1], f'{position}.', f'{position}、', f'{position})', f'（{position}）',
+               f'({position})', _CN_ORDINAL[position - 1] + '、', f'第{_CN_ORDINAL[position - 1]}步')
+    for marker in markers:
+        if text.startswith(marker):
+            rest = text[len(marker):]
+            if rest[:1].isdigit():  # '1.5倍' is a number, not a list marker
+                return point
+            rest = rest.lstrip(' 　:：、.')
+            return rest or point
+    return point
+
+
 class WuyuPipeline:
     def __init__(self, config):
         self.config = {k: v for k, v in os.environ.items() if k.startswith('WUYU_') or k in ('QWEN_BASE_URL', 'QWEN_APIKEY', 'QWEN_API_KEY')}
@@ -725,9 +746,54 @@ class WuyuPipeline:
                                             'reader_rows': 'All original row values are in project_evidence with sheet/row source locators; these verified chart rows remain a bounded native-chart view.',
                                             'partial': record['truncated']} for key, record in source_catalog.items()]}
         payload['visual_expression_policy'] = visual_expression_policy()
+        # op210: the planner now decides the figure grammar per page. Until now a content page had no
+        # stated grammar at all, so the image model composed every page freely — which is how a deck
+        # of twelve different topics ends up as twelve card walls.
+        payload['figure_grammar_policy'] = {
+            'field': 'diagram_preset',
+            'choose_one_per_page': True,
+            'options': {'flow': 'ordered process, steps, technical route, operation chain',
+                        'architecture': 'layers, system/platform composition, covered stacks',
+                        'concept': 'mechanism, principle, relationship sketch, one idea explained',
+                        'roadmap': 'phases, milestones, a dated or staged plan',
+                        'comparison': 'options, pros/cons, criteria matrix, 2x2 positioning',
+                        '': 'no structured figure: prose, one headline number, or a plain list'},
+            'rule': ('Set diagram_preset on a content page whose main visual is a structured figure, choosing '
+                     'by the page\'s information relation, not by variety: things that happen in order are flow; '
+                     'layers or parts that stack are architecture; a cause or mechanism is concept; phases over '
+                     'time are roadmap; options weighed against each other are comparison. Use "" for cover, '
+                     'closing, single-metric and prose pages. Never force a figure where the evidence is a '
+                     'sentence, and never choose a grammar just to differ from the previous page. '
+                     'When two pages would use the same grammar for genuinely different content, still name it: '
+                     'the server varies the arrangement between them and never resets the grammar.'),
+        }
         from .wuyu_academic_skill import academic_model_context
         payload.update(academic_model_context(brief))
         payload['design_preferences'] = recipe.get('design_memory', {})
+        # op212: the planner sees the confirmed template's component catalogue and design profile, so it
+        # chooses per page WHICH of the template's own building blocks carries the content.
+        component_rows = (recipe or {}).get('template_component_catalogue') or []
+        if component_rows:
+            payload['template_component_catalogue'] = component_rows
+            payload['component_policy'] = {
+                'field': 'component_refs',
+                'rule': ('For each content page choose 1-2 ids from template_component_catalogue whose use_when, '
+                         'topology and slot pattern fit the page\'s information relation and content amount. '
+                         'Prefer main-expression components (card rows, process chains, tables, layer stacks, '
+                         'figure panels) over frame pieces. Reusing a component on two pages is fine when the '
+                         'content shape matches. Leave component_refs empty on the cover. Use only listed ids. '
+                         'component_refs does NOT replace diagram_preset: diagram_preset says what the figure '
+                         'means (flow, layers, phases, options), component_refs says which template building '
+                         'block draws it. Set both on every page that has a structured figure.'),
+            }
+            payload['schema']['slide_specs'][0]['diagram_preset'] = 'flow|architecture|concept|roadmap|comparison|""'
+            payload['schema']['slide_specs'][0]['component_refs'] = ['component id from template_component_catalogue']
+        profile = (recipe or {}).get('template_design_profile')
+        if isinstance(profile, dict):
+            from .wuyu_template_profile import design_rules
+            rules = design_rules(profile)
+            if rules:
+                payload['template_design_summary'] = {k: rules[k] for k in ('tone', 'density', 'component_vocabulary') if k in rules}
         payload['schema']['slide_specs'][0]['visualization'] = {
             'form': 'evidence-appropriate diagram/chart/table form',
             'complexity': 'simple|complex; complex for multi-stage, branching or multi-actor processes'}
@@ -807,9 +873,43 @@ class WuyuPipeline:
             if not isinstance(ids, list) or len(ids) > 2 or any(not isinstance(key, str) or key not in figure_catalog for key in ids):
                 raise PipelineError('invalid_source_asset', '大纲只能选择当前项目原图ID，每页最多两张。')
         numeric_rechecks, numeric_page_cache, source_view_normalizations, numeric_proposals = [], {}, [], []
+        # op210: a run of identical grammars is the old sameness in a new costume. Asking the planner
+        # in prose not to repeat made it drop grammars altogether (measured: 5 pages -> 0), so the
+        # variation is decided here, deterministically: the grammar stays, the arrangement changes.
+        grammar_run = {'name': '', 'length': 0}
+        # op212: component selection. Unknown ids are dropped here; the renderer re-validates against the
+        # library and falls back deterministically when the planner chose nothing usable.
+        catalogue_ids = {(row.get('id') if isinstance(row, dict) else None)
+                         for row in ((recipe or {}).get('template_component_catalogue') or [])}
         for i, spec in enumerate(specs, 1):
             if isinstance(spec, dict) and type(spec.get('number')) is int:
                 spec['number'] = i  # op 176: positional page numbers
+            if isinstance(spec, dict) and 'component_refs' in spec:
+                refs = spec.get('component_refs')
+                refs = refs if isinstance(refs, list) else ([refs] if isinstance(refs, str) else [])
+                kept = [r for r in refs if isinstance(r, str) and r in catalogue_ids][:2]
+                if kept:
+                    spec['component_refs'] = kept
+                else:
+                    spec.pop('component_refs', None)
+            if isinstance(spec, dict):
+                # op210: a grammar is only kept when it is a known one on a real content page. An
+                # invented value is dropped, never passed to the image model; a cover never carries one.
+                from .wuyu_diagram_presets import known as known_grammar
+                chosen = spec.get('diagram_preset')
+                chosen = chosen.strip().lower() if isinstance(chosen, str) else ''
+                if chosen and known_grammar(chosen) and i > 1:
+                    spec['diagram_preset'] = chosen
+                    if grammar_run['name'] == chosen:
+                        grammar_run['length'] += 1
+                    else:
+                        grammar_run.update(name=chosen, length=1)
+                    # Third and later page of the same run: keep the grammar, force a different build.
+                    if grammar_run['length'] > 2:
+                        spec['diagram_variant'] = 'alternate_build'
+                else:
+                    spec.pop('diagram_preset', None)
+                    grammar_run.update(name='', length=0)
             if not isinstance(spec, dict) or spec.get('number') != i or not isinstance(spec.get('title'), str) or not spec['title'].strip():
                 raise PipelineError('invalid_slide_spec', 'SlideSpec页号或标题无效。')
             if spec.get('kind') in ('cover', 'content'):
@@ -823,6 +923,11 @@ class WuyuPipeline:
                 raise PipelineError('invalid_slide_spec', 'SlideSpec缺少文案、要点或语义版式。')
             if len(spec['points']) > 6 or any(not isinstance(point, str) for point in spec['points']):
                 raise PipelineError('invalid_slide_spec', '每页要点须为不超过六条的文本。')
+            # op212: a template component with a numbering slot invites the planner to write "①…④" into
+            # the points; the numeric guard then rejects those as ungrounded numbers. A marker equal to the
+            # point's own position is layout, not a claim: list order already carries it and the renderer
+            # draws the numbering. Only exact positional markers are removed; any other digit stays.
+            spec['points'] = [strip_positional_ordinal(point, index) for index, point in enumerate(spec['points'], 1)]
             if 'speaker_notes' in spec and (not isinstance(spec['speaker_notes'], str) or len(spec['speaker_notes']) > 16000):
                 raise PipelineError('invalid_slide_spec', '讲稿备注须为不超过16000字符的文本。')
             if not isinstance(spec.get('evidence_ids'), list) or any(not isinstance(e, str) for e in spec['evidence_ids']) or not set(spec['evidence_ids']).issubset(known):
@@ -925,6 +1030,7 @@ class WuyuPipeline:
             original = spec.get('previous_image_path') or spec.get('image_path') or (str(output_path) if Path(output_path).is_file() else None)
             if not original or not Path(original).is_file():
                 raise PipelineError('edit_original_missing', '图片修改必须同时提供原图和反馈。')
+            edit_original_path = str(original)
             from .wuyu_materials import allowed_file
             roots = self.config.get('WUYU_ALLOWED_MATERIAL_ROOTS') or [self.config.get('UPLOAD_FOLDER')]
             roots = roots if isinstance(roots, list) else [roots]
@@ -956,7 +1062,29 @@ class WuyuPipeline:
                                   'input_sha256': hashlib.sha256(raw).hexdigest(),
                                   **({'input_canvas_padding':padding}if any(padding)else{})})
             reference_bytes.append(raw)
-        # Nine images total: edit original, source evidence, brand and layout refs.
+        # Nine images total: edit original, source evidence, component crops, brand and layout refs.
+        # op212: component crops come first — they answer "how is this page's main block built", which
+        # the whole-page references only answer indirectly.
+        component_records, component_inputs = [], []
+        library = None
+        source = (recipe or {}).get('template_component_source')
+        if isinstance(source, dict) and spec.get('kind') != 'cover':
+            from .wuyu_component_library import load as load_components
+            library = load_components(source.get('instance_path'), source.get('source_id'))
+        if isinstance(library, dict) and spec.get('kind') != 'cover':
+            from .wuyu_component_library import crop_bytes, resolve
+            component_records = resolve(library, spec.get('component_refs'), spec)
+            for record in component_records:
+                if len(reference_bytes) >= 8:
+                    break
+                raw = crop_bytes(library, record)
+                if not raw:
+                    continue
+                component_inputs.append({'id': record['id'], 'type': record['type'],
+                                         'input_image_index': len(reference_bytes),
+                                         'input_sha256': hashlib.sha256(raw).hexdigest(),
+                                         'role': 'component_reference'})
+                reference_bytes.append(raw)
         style_capacity = max(0, 9 - len(reference_bytes))
         used_refs, omitted_refs = refs[:style_capacity], refs[style_capacity:]
         selection = dict(refs[0]['selection']) if refs else {'provided_count': 0, 'used_count': 0, 'max_references': 5, 'dropped_reference_ids': []}
@@ -1019,6 +1147,24 @@ class WuyuPipeline:
             'layout_selection_rule': 'Pick the style reference whose composition matches slide_spec.layout.structure for THIS page; approved samples define the brand system only. When no reference matches the structure, compose a new layout that still follows the brand system rather than reusing another page composition.',
             'source_content_references': source_inputs, 'style_reference_order': style_inputs}, ensure_ascii=False)
         prompt = with_template_content_isolation(prompt, used_refs)
+        if feedback:
+            # op216: an edit must not re-brand the page; the approved original outranks design_requirements.
+            _edit_payload = json.loads(prompt)
+            _edit_payload['task'] = str(_edit_payload.get('task') or '') + " EDIT MODE: this is a correction of a page the user already approved, and the FIRST image is that page. Change only what the current feedback names. Everything else must stay faithful to the first image: identical canvas and crop, identical palette (never introduce a colour that is not already on that page), identical font family, sizes, weights and text styling for text the feedback does not name, identical block positions, alignment, margins, dividers, icons, decorations and whitespace rhythm. Do not re-typeset, re-space, re-scale, move, add or remove any block the feedback does not mention. When only a number or a word changes, keep the surrounding style, line count and position. Do not borrow another reference's composition, palette or typography, and do not re-brand the page, even where design_requirements differ. If the request is ambiguous, change the smallest possible area."
+            _edit_payload['edit_mode_contract'] = {{
+ 'authority': 'the first image: the page the user already approved',
+ 'change_scope': 'only what the current feedback names',
+ 'locked': ['canvas and crop', 'palette: no new hues', 'font family/size/weight of unnamed text',
+            'block positions, alignment and margins', 'dividers, icons and decorations',
+            'whitespace rhythm'],
+ 'forbidden': ['re-layout', 're-branding', 're-typesetting unnamed text',
+               'borrowing another reference composition'],
+ 'ambiguity': 'change the smallest possible area'
+}}
+            _priority = list(_edit_payload.get('visual_priority') or [])
+            _edit_payload['visual_priority'] = ['feedback', 'edit_original'] + [
+                item for item in _priority if item not in {'feedback', 'edit_original'}]
+            prompt = json.dumps(_edit_payload, ensure_ascii=False)
         if spec.get('creation_kind') in {'pages', 'asset'}:
             image_payload = json.loads(prompt)
             image_payload['focused_creation'] = {'kind': spec['creation_kind'],
@@ -1040,6 +1186,64 @@ class WuyuPipeline:
                 image_payload['diagram_direction'] = direction(spec['diagram_preset'])
             prompt = json.dumps(image_payload, ensure_ascii=False)
             prompt = with_template_content_isolation(prompt, used_refs)
+        if feedback:
+            # op216: an edit must not re-brand the page; the approved original outranks design_requirements.
+            _edit_payload = json.loads(prompt)
+            _edit_payload['task'] = str(_edit_payload.get('task') or '') + " EDIT MODE: this is a correction of a page the user already approved, and the FIRST image is that page. Change only what the current feedback names. Everything else must stay faithful to the first image: identical canvas and crop, identical palette (never introduce a colour that is not already on that page), identical font family, sizes, weights and text styling for text the feedback does not name, identical block positions, alignment, margins, dividers, icons, decorations and whitespace rhythm. Do not re-typeset, re-space, re-scale, move, add or remove any block the feedback does not mention. When only a number or a word changes, keep the surrounding style, line count and position. Do not borrow another reference's composition, palette or typography, and do not re-brand the page, even where design_requirements differ. If the request is ambiguous, change the smallest possible area."
+            _edit_payload['edit_mode_contract'] = {{
+ 'authority': 'the first image: the page the user already approved',
+ 'change_scope': 'only what the current feedback names',
+ 'locked': ['canvas and crop', 'palette: no new hues', 'font family/size/weight of unnamed text',
+            'block positions, alignment and margins', 'dividers, icons and decorations',
+            'whitespace rhythm'],
+ 'forbidden': ['re-layout', 're-branding', 're-typesetting unnamed text',
+               'borrowing another reference composition'],
+ 'ambiguity': 'change the smallest possible area'
+}}
+            _priority = list(_edit_payload.get('visual_priority') or [])
+            _edit_payload['visual_priority'] = ['feedback', 'edit_original'] + [
+                item for item in _priority if item not in {'feedback', 'edit_original'}]
+            prompt = json.dumps(_edit_payload, ensure_ascii=False)
+        # op210: a deck page may carry a figure grammar too. Until now diagram_preset was reachable
+        # only from single-figure assets, so a normal content page had no stated grammar for its
+        # process/comparison/hierarchy figure and fell back to whatever composition the image model
+        # felt like — the "every page is a card wall" complaint.
+        if spec.get('diagram_preset') and spec.get('creation_kind') not in {'pages', 'asset'}:
+            from .wuyu_diagram_presets import direction
+            grammar = direction(spec['diagram_preset'])
+            if grammar:
+                image_payload = json.loads(prompt)
+                image_payload['diagram_direction'] = grammar
+                image_payload['task'] = (str(image_payload.get('task', '')) +
+                    ' This page carries a figure grammar: build its main visual as a ' + grammar['label'] +
+                    ' following diagram_direction.rules exactly — the reading direction, connector rules, '
+                    'label limits and whitespace in those rules are binding for THIS page. The grammar decides '
+                    'the composition; the template supplies only colour, type and chrome.')
+                if spec.get('diagram_variant') == 'alternate_build':
+                    image_payload['task'] += (' The two previous pages already used this grammar: keep the same '
+                        'grammar but build it differently — reverse the reading direction, change how many stages '
+                        'share the row, and vary where the supporting detail sits — so the pages do not read as '
+                        'the same picture printed again.')
+                prompt = json.dumps(image_payload, ensure_ascii=False)
+                prompt = with_template_content_isolation(prompt, used_refs)
+        if feedback:
+            # op216: an edit must not re-brand the page; the approved original outranks design_requirements.
+            _edit_payload = json.loads(prompt)
+            _edit_payload['task'] = str(_edit_payload.get('task') or '') + " EDIT MODE: this is a correction of a page the user already approved, and the FIRST image is that page. Change only what the current feedback names. Everything else must stay faithful to the first image: identical canvas and crop, identical palette (never introduce a colour that is not already on that page), identical font family, sizes, weights and text styling for text the feedback does not name, identical block positions, alignment, margins, dividers, icons, decorations and whitespace rhythm. Do not re-typeset, re-space, re-scale, move, add or remove any block the feedback does not mention. When only a number or a word changes, keep the surrounding style, line count and position. Do not borrow another reference's composition, palette or typography, and do not re-brand the page, even where design_requirements differ. If the request is ambiguous, change the smallest possible area."
+            _edit_payload['edit_mode_contract'] = {{
+ 'authority': 'the first image: the page the user already approved',
+ 'change_scope': 'only what the current feedback names',
+ 'locked': ['canvas and crop', 'palette: no new hues', 'font family/size/weight of unnamed text',
+            'block positions, alignment and margins', 'dividers, icons and decorations',
+            'whitespace rhythm'],
+ 'forbidden': ['re-layout', 're-branding', 're-typesetting unnamed text',
+               'borrowing another reference composition'],
+ 'ambiguity': 'change the smallest possible area'
+}}
+            _priority = list(_edit_payload.get('visual_priority') or [])
+            _edit_payload['visual_priority'] = ['feedback', 'edit_original'] + [
+                item for item in _priority if item not in {'feedback', 'edit_original'}]
+            prompt = json.dumps(_edit_payload, ensure_ascii=False)
         if is_textless_icon(spec):
             image_payload = json.loads(prompt)
             image_payload['task'] = ('Render one reusable pure icon from semantic_context on the white 16:9 canvas. '
@@ -1072,7 +1276,60 @@ class WuyuPipeline:
                 'body_regions':'consistent white/light-gray frames, subtle shadow or thin border; avoid rainbow card fills, decorative 3D icons and oversized banners',
                 'exceptions':'explicit current user instructions and actual scientific chart semantics take precedence; retain original source figure labels and relationships'}
             prompt=json.dumps(academic_payload,ensure_ascii=False)
-        prompt = apply_template_visual_settings(prompt, (recipe or {}).get('visual_settings', {}))
+        # op208: in template mode, hand the model the colour system measured from the very pages
+        # being attached, instead of the generic default that contradicted "inherit the template".
+        template_palette = None
+        template_style = None
+        visual_settings = (recipe or {}).get('visual_settings') or {}
+        if visual_settings.get('style_mode') == 'template' and used_refs:
+            from .wuyu_template_palette import enabled as measured_palette_enabled, template_color_policy
+            if measured_palette_enabled(self.config):
+                template_palette = template_color_policy([ref['bytes'] for ref in used_refs])
+            from .wuyu_template_style import enabled as measured_style_enabled, measure_style, style_instruction
+            if measured_style_enabled(self.config):
+                template_style = measure_style([ref['bytes'] for ref in used_refs])
+                if template_style:
+                    template_style['instruction'] = style_instruction(template_style)
+        prompt = apply_template_visual_settings(prompt, visual_settings, palette=template_palette,
+                                                style_system=template_style,
+                                                design_profile=(recipe or {}).get('template_design_profile'))
+        if template_palette:
+            selection['measured_template_palette'] = {key: template_palette[key]
+                for key in ('canvas', 'text', 'primary') if key in template_palette}
+        # op212: name the attached component crops and the template's recurring frame pieces.
+        if isinstance(library, dict) and spec.get('kind') != 'cover':
+            from .wuyu_component_library import component_spec, frame_kit
+            attached = {item['id'] for item in component_inputs}
+            block = component_spec([r for r in component_records if r['id'] in attached], frame_kit(library))
+            if block:
+                payload = json.loads(prompt)
+                block['reference_images'] = [{'index': item['input_image_index'], 'id': item['id'],
+                                              'type': item['type']} for item in component_inputs]
+                payload['template_components'] = block
+                payload['task'] = (str(payload.get('task', '')) + ' template_components names building blocks '
+                    'cropped from the confirmed template (role component_reference): build this page\'s main '
+                    'visual with that construction and keep the frame_kit pieces in their usual places.')
+                prompt = json.dumps(payload, ensure_ascii=False)
+                prompt = with_template_content_isolation(prompt, used_refs)
+        if feedback:
+            # op216: an edit must not re-brand the page; the approved original outranks design_requirements.
+            _edit_payload = json.loads(prompt)
+            _edit_payload['task'] = str(_edit_payload.get('task') or '') + " EDIT MODE: this is a correction of a page the user already approved, and the FIRST image is that page. Change only what the current feedback names. Everything else must stay faithful to the first image: identical canvas and crop, identical palette (never introduce a colour that is not already on that page), identical font family, sizes, weights and text styling for text the feedback does not name, identical block positions, alignment, margins, dividers, icons, decorations and whitespace rhythm. Do not re-typeset, re-space, re-scale, move, add or remove any block the feedback does not mention. When only a number or a word changes, keep the surrounding style, line count and position. Do not borrow another reference's composition, palette or typography, and do not re-brand the page, even where design_requirements differ. If the request is ambiguous, change the smallest possible area."
+            _edit_payload['edit_mode_contract'] = {{
+ 'authority': 'the first image: the page the user already approved',
+ 'change_scope': 'only what the current feedback names',
+ 'locked': ['canvas and crop', 'palette: no new hues', 'font family/size/weight of unnamed text',
+            'block positions, alignment and margins', 'dividers, icons and decorations',
+            'whitespace rhythm'],
+ 'forbidden': ['re-layout', 're-branding', 're-typesetting unnamed text',
+               'borrowing another reference composition'],
+ 'ambiguity': 'change the smallest possible area'
+}}
+            _priority = list(_edit_payload.get('visual_priority') or [])
+            _edit_payload['visual_priority'] = ['feedback', 'edit_original'] + [
+                item for item in _priority if item not in {'feedback', 'edit_original'}]
+            prompt = json.dumps(_edit_payload, ensure_ascii=False)
+            selection['component_references'] = component_inputs
         prompt=fit_image_prompt(prompt)
         image = self._demo_image(spec) if self.demo else self.gateway.image(prompt, reference_bytes, cancel_check)
         check_cancel(cancel_check)
@@ -1081,6 +1338,31 @@ class WuyuPipeline:
             raise PipelineError('image_aspect_ratio', '模型图片不符合16:9尺寸，已拒绝而非拉伸。')
         target = Path(output_path); target.parent.mkdir(parents=True, exist_ok=True)
         image.save(target, format='PNG')
+        design_checks = None
+        if template_palette:
+            # op212: report-only programmatic design QA (colour drift, structure hues, whitespace).
+            try:
+                from .wuyu_slide_qa import check_page, template_baseline
+                baseline = template_baseline([ref['bytes'] for ref in used_refs], template_palette)
+                if spec.get('kind') == 'cover' and baseline:
+                    # A cover is meant to be denser than a body page; only colour is comparable.
+                    baseline = {k: v for k, v in baseline.items() if k != 'whitespace'}
+                design_checks = check_page(str(target), template_palette, baseline)
+            except Exception as error:  # noqa: BLE001 - QA must never fail a finished page
+                design_checks = {'passed': None, 'error': type(error).__name__}
+        edit_drift = None
+        if feedback and edit_original_path:
+            edit_drift = self._edit_drift(edit_original_path, str(target), template_palette)
+        result = self._slide_result(spec, target, image, feedback, source_inputs, style_inputs, selection)
+        if edit_drift is not None:
+            result['qa']['edit_drift'] = edit_drift
+        if component_inputs:
+            result['component_reference_inputs'] = component_inputs
+        if design_checks is not None:
+            result['qa']['design_checks'] = design_checks
+        return result
+
+    def _slide_result(self, spec, target, image, feedback, source_inputs, style_inputs, selection):
         return {'image_path': str(target.resolve()), 'copy': spec.get('copy', ''), 'width': image.width, 'height': image.height,
                 'mode': 'reference_only', 'model_report': {**self.report('image'), 'mode': 'reference_only', 'provider_called': not self.demo},
                 'reference_inputs': source_inputs + style_inputs, 'source_reference_inputs': source_inputs, 'reference_selection': selection, 'source_figures': source_inputs,
@@ -1088,6 +1370,39 @@ class WuyuPipeline:
                 'qa': {'passed': True, 'checks': {'image_decode': True, 'aspect_ratio': True,
                     'source_content_references': True if source_inputs else 'not_applicable', 'visual_fidelity': 'not_applicable',
                     'scientific_content_fidelity': 'requires_source_review'}}}
+
+    def _edit_drift(self, before_path, after_path, template_palette):
+        """op216: did the correction stay inside the original page's own measured envelope?
+
+        Report-only. The original page supplies both the colour authority (when no template palette
+        is in play) and the reference values, so a revision is judged against the page it came from,
+        not against a generic template baseline.
+        """
+        try:
+            from .wuyu_slide_qa import check_page
+            palette = template_palette
+            if not palette:
+                from .wuyu_template_palette import template_color_policy
+                palette = template_color_policy([Path(before_path).read_bytes()])
+            before = check_page(before_path, palette or {})
+            after = check_page(after_path, palette or {})
+            checks_before, checks_after = before.get('checks') or {}, after.get('checks') or {}
+            if not checks_before or not checks_after:
+                return {'passed': None, 'reason': 'palette_unavailable'}
+            deltas = {key: round(float(checks_after[key]) - float(checks_before[key]), 3)
+                      for key in checks_after if key in checks_before}
+            findings = []
+            if abs(deltas.get('colour_drift', 0)) > 0.08:
+                findings.append('改后页的模板外颜色占比变化 %.0f%%，可能动了配色。' % (deltas['colour_drift'] * 100))
+            if deltas.get('structure_hues', 0) != 0:
+                findings.append('改后页的大色块色相数从 %d 变成 %d，结构配色可能被重排。'
+                                % (checks_before.get('structure_hues', 0), checks_after.get('structure_hues', 0)))
+            if abs(deltas.get('whitespace', 0)) > 0.06:
+                findings.append('改后页留白变化 %.0f%%，版式可能被重排。' % (deltas['whitespace'] * 100))
+            return {'passed': not findings, 'before': checks_before, 'after': checks_after,
+                    'delta': deltas, 'findings': findings}
+        except Exception as error:  # noqa: BLE001 - a drift check must never fail a finished page
+            return {'passed': None, 'error': type(error).__name__}
 
     @staticmethod
     def _png_bytes(image):

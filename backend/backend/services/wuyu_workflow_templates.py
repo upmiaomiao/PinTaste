@@ -215,6 +215,49 @@ class TemplateConfiguration:
                  'warnings': m.get('warnings', [])}
                 for m in body['materials'] if m.get('role') == 'template']
 
+    def _template_design_profile(self, recipe):
+        """Stored offline profile for the confirmed library template, or None.
+
+        Profiles are reviewed JSON files under <instance>/template-profiles/<source_id>.json (written by
+        the offline gemini profile pass). Only library ids are looked up; uploaded templates
+        (material:...) have no profile yet. Any problem means no profile, never a failed generation.
+        """
+        anchor = recipe.get('style_anchor')
+        source_id = anchor.get('source_id') if isinstance(anchor, dict) else anchor
+        if isinstance(source_id, str) and ':p' in source_id and not source_id.startswith('material:'):
+            source_id = source_id.split(':p', 1)[0]
+        if not isinstance(source_id, str) or not re.fullmatch(r'[A-Za-z0-9_.-]{1,120}', source_id):
+            return None
+        try:
+            root = Path(self.ports.app().instance_path).resolve() / 'template-profiles'
+            path = (root / (source_id + '.json')).resolve()
+            if path.parent != root or not path.is_file() or path.stat().st_size > 200_000:
+                return None
+            stored = json.loads(path.read_text(encoding='utf-8'))
+        except Exception:  # noqa: BLE001 - a profile is an optional enhancement
+            return None
+        profile = stored.get('profile') if isinstance(stored, dict) else None
+        if not isinstance(profile, dict) or (stored.get('hex_discipline') or {}).get('violations'):
+            return None
+        return profile
+
+    def _attach_component_library(self, recipe):
+        """Catalogue rows for the planner and a locator for the renderer; silently nothing if absent."""
+        anchor = recipe.get('style_anchor')
+        source_id = anchor.get('source_id') if isinstance(anchor, dict) else anchor
+        if not isinstance(source_id, str) or source_id.startswith('material:'):
+            return
+        try:
+            from services.wuyu_component_library import catalogue, load
+            instance_path = str(self.ports.app().instance_path)
+            library = load(instance_path, source_id)
+        except Exception:  # noqa: BLE001 - optional enhancement
+            return
+        if not library:
+            return
+        recipe['template_component_source'] = {'instance_path': instance_path, 'source_id': library['source_id']}
+        recipe['template_component_catalogue'] = catalogue(library)
+
     def _pipeline_recipe(self, body, approved_samples=False):
         recipe = deepcopy(body['reference_recipe'])
         recipe['visual_settings'] = self.ports.hook_effective_visual_settings(body, self.ports.hook_current_template_choice(body))
@@ -255,6 +298,13 @@ class TemplateConfiguration:
                 # per-page selection happens in the pipeline. Do not inflate the
                 # public external reference list with all uploaded pages.
         recipe['user_template_refs'] = refs
+        # op211: attach the offline design profile of the confirmed library template, if one exists.
+        profile = self._template_design_profile(recipe) if recipe['visual_settings'].get('style_mode') == 'template' else None
+        if profile:
+            recipe['template_design_profile'] = profile
+        # op212: the component library of the confirmed library template (planner catalogue + render crops).
+        if recipe['visual_settings'].get('style_mode') == 'template':
+            self._attach_component_library(recipe)
         if approved_samples:
             template = body['workflow']['template']
             if template['confirmed_revision'] != template['revision'] or set(template['samples']) != {'cover', 'first_body'}:

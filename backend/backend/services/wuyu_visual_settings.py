@@ -33,11 +33,16 @@ def effective_visual_settings(body, confirmed):
             'additional_style_requirements': brief.get('design_notes', '')}
 
 
-def apply_template_visual_settings(prompt, settings):
+def apply_template_visual_settings(prompt, settings, palette=None, style_system=None, design_profile=None):
     """Keep source/copy policies; replace defaults that conflict with consented style.
 
     Only fresh template confirmations opt in. Existing completed projects and
     legacy brief styles retain their request semantics until the user confirms.
+
+    `palette` is the colour system measured from the attached template pages. When it is
+    supplied it replaces the generic default palette, which otherwise stayed in the prompt
+    while the task text claimed the template decides the colours. `style_system` is the
+    measured page geometry (margins, grid, whitespace, standfirst rule) added alongside it.
     """
     if settings.get('style_mode') != 'template':
         return prompt
@@ -75,6 +80,37 @@ def apply_template_visual_settings(prompt, settings):
     contract = value.setdefault('template_fidelity_contract', {})
     contract['keep_consistent'] = ['background', 'font_hierarchy', 'main_palette', 'header_footer', 'frame_treatment', 'spacing']
     contract['exceptions'] = 'Only current explicit feedback/additional design_notes and truthful source semantics; old style presets are replaced.'
+    if palette:
+        # op208: the measured palette outranks any earlier default, so drop it rather than
+        # leaving two colour instructions for the model to resolve on its own.
+        expression = value.get('visual_expression_policy')
+        if isinstance(expression, dict):
+            expression['color'] = dict(palette)
+        else:
+            value['visual_expression_policy'] = {'color': dict(palette)}
+        contract['palette_source'] = 'measured_from_the_attached_template_pages'
+        task = value.get('task', '')
+        if isinstance(task, str) and 'template_colour_system' not in task:
+            value['task'] = (task + ' The color block under visual_expression_policy was measured from these '
+                             'template pages; treat it as template_colour_system and override any earlier '
+                             'default palette with it.')
+    if style_system:
+        value['template_style_system'] = dict(style_system)
+        instruction = style_system.get('instruction') if isinstance(style_system.get('instruction'), str) else ''
+        if instruction:
+            task = value.get('task', '')
+            if isinstance(task, str):
+                value['task'] = task + ' ' + instruction
+    if design_profile:
+        # op211: the offline template profile (frames, arrows, chrome, colour placement, component
+        # vocabulary). Absent profile = previous prompt exactly.
+        from services.wuyu_template_profile import design_rules, instruction as profile_instruction
+        rules = design_rules(design_profile)
+        if rules:
+            value['template_design_rules'] = rules
+            task = value.get('task', '')
+            if isinstance(task, str):
+                value['task'] = task + profile_instruction(rules)
     if 'body_regions' in contract:
         contract['body_regions'] = 'Follow the confirmed template frames, fills, borders and spacing.'
     academic = value.get('academic_presentation_skill')
