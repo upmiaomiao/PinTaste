@@ -2355,7 +2355,7 @@ window.__ModuleLoader__.load({
 			"current.pages": "{count} 页",
 			"current.autoTask": "根据对话确定",
 			"current.create": "从想法创作",
-			"current.materials": "基于资料创作",
+			"current.materials": "修改我的 PPT",
 			"current.autoLanguage": "待确定",
 			"current.autoKind": "根据内容确定",
 			"current.preserve": "保留原稿内容",
@@ -2632,6 +2632,19 @@ window.__ModuleLoader__.load({
 			"review.approvalPrompt": "我已检查全部页面图片，这些版本没有问题，请开始可编辑描摹。",
 			"review.prepared": "确认内容已填入输入框，核对后发送。",
 			"review.error": "当前输入或项目状态已更新，请在对话中继续确认。",
+			"workMode.label": "选择模式",
+			"workMode.create": "从零做一份 PPT",
+			"workMode.relayout": "修改我的 PPT",
+			"workMode.locked": "这个对话已经开始了，换模式请新建对话。",
+			"workMode.failed": "没有切换成功，请再点一次。",
+			"workMode.editHint": "上传你做好的 PPT，说清楚要改哪几页、怎么改；没提到的页保持原样。",
+			"workMode.editTitle": "修改我的 PPT",
+			"workMode.editStep1": "点输入框右侧的上传按钮，选你的 PPTX 原稿。",
+			"workMode.editStep2": "在输入框里写要改的页和改法，例如「第 3 页把 2024 改成 2025，第 5 页换成流程图」。",
+			"workMode.editStep3": "确认新样式后只重画你点名的页，其余页用原稿，最后导出整份 PPT。",
+			"workMode.editLimits": "支持 16:9 的 PPTX，20MB 以内，1–80 页，不能有隐藏页。",
+			"workMode.editStart": "填入示例说明",
+			"workMode.editPrompt": "我要修改我自己做好的 PPT（已上传原稿）。请保留原稿的页数、顺序和内容，只修改我下面指定的页：\n第 _ 页：",
 			"workTasks.label": "从一个工作任务开始",
 			"search.group": "资料方式",
 			"search.web": "联网搜索",
@@ -3028,7 +3041,7 @@ window.__ModuleLoader__.load({
 			"current.pages": "{count} slides",
 			"current.autoTask": "Decide in conversation",
 			"current.create": "Create from an idea",
-			"current.materials": "Create from materials",
+			"current.materials": "Edit my deck",
 			"current.autoLanguage": "To be decided",
 			"current.autoKind": "Decide from the content",
 			"current.preserve": "Preserve source content",
@@ -3305,6 +3318,19 @@ window.__ModuleLoader__.load({
 			"review.approvalPrompt": "I checked all page images and approve these exact versions. Start editable tracing.",
 			"review.prepared": "Confirmation added to the draft. Review it and send.",
 			"review.error": "The input or project changed. Continue the confirmation in chat.",
+			"workMode.label": "Choose a mode",
+			"workMode.create": "Create a new deck",
+			"workMode.relayout": "Edit my deck",
+			"workMode.locked": "This conversation has started. Start a new one to change mode.",
+			"workMode.failed": "Could not switch. Click again.",
+			"workMode.editHint": "Upload your finished deck and say which slides to change and how. Slides you do not mention stay as they are.",
+			"workMode.editTitle": "Edit my deck",
+			"workMode.editStep1": "Use the upload button on the right of the input to add your PPTX.",
+			"workMode.editStep2": "Write which slides to change and how, e.g. \"slide 3: change 2024 to 2025; slide 5: make it a flowchart\".",
+			"workMode.editStep3": "After you confirm the new style, only the slides you named are redrawn; the rest keep the original. Then export the whole deck.",
+			"workMode.editLimits": "16:9 PPTX, up to 20 MB, 1–80 slides, no hidden slides.",
+			"workMode.editStart": "Fill in an example",
+			"workMode.editPrompt": "I want to edit a deck I already made (original uploaded). Keep its slide count, order and content; change only these slides:\nSlide _: ",
 			"workTasks.label": "Start with a work task",
 			"search.group": "Sources",
 			"search.web": "Web search",
@@ -6082,6 +6108,33 @@ window.__ModuleLoader__.load({
 		}
 		//#endregion
 		//#region src/client/WorkTaskCards.tsx
+		/** op219: edit mode replaces the three create cards with what to upload and what happens. */
+		function WorkEditStart({ choose, available, editing, onRequestWorkspace, t }) {
+			return /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("div", {
+				className: "wuyuEditStart",
+				children: [
+					/* @__PURE__ */ (0, react_jsx_runtime.jsx)("strong", { children: t("workMode.editTitle") }),
+					/* @__PURE__ */ (0, react_jsx_runtime.jsxs)("ol", { children: [
+						/* @__PURE__ */ (0, react_jsx_runtime.jsx)("li", { children: t("workMode.editStep1") }),
+						/* @__PURE__ */ (0, react_jsx_runtime.jsx)("li", { children: t("workMode.editStep2") }),
+						/* @__PURE__ */ (0, react_jsx_runtime.jsx)("li", { children: t("workMode.editStep3") })
+					] }),
+					/* @__PURE__ */ (0, react_jsx_runtime.jsx)("p", { children: t("workMode.editLimits") }),
+					/* @__PURE__ */ (0, react_jsx_runtime.jsx)("button", {
+						type: "button",
+						disabled: !available && (editing || onRequestWorkspace === void 0),
+						onClick: () => choose(t("workMode.editPrompt")),
+						children: t("workMode.editStart")
+					})
+				]
+			});
+		}
+		if (typeof document !== "undefined" && !document.querySelector("style[data-wuyu-edit-start]")) {
+			const tag = document.createElement("style");
+			tag.dataset.wuyuEditStart = "";
+			tag.textContent = ".wuyuEditStart{border:1px solid var(--dsw-alias-border-l2);border-radius:16px;padding:18px 20px;background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary);display:grid;gap:10px}.wuyuEditStart strong{font-size:15px}.wuyuEditStart ol{margin:0;padding-left:20px;display:grid;gap:4px;font-size:14px;line-height:1.6}.wuyuEditStart p{margin:0;font-size:13px;color:var(--dsw-alias-label-secondary)}.wuyuEditStart button{justify-self:start;border:1px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-l2,#f3f5f9);color:var(--dsw-alias-label-primary);border-radius:10px;padding:8px 14px;font:inherit;font-size:14px;cursor:pointer}.wuyuEditStart button:disabled{opacity:.5;cursor:not-allowed}";
+			document.head.appendChild(tag);
+		}
 		/** Recommended work prompts only edit the unsent draft. Requirements remain conversation-owned. */
 		const TASKS = [
 			"deck",
@@ -6098,8 +6151,9 @@ window.__ModuleLoader__.load({
 		* @param props - optional Session input, availability and localized task copy.
 		* @returns the three starting buttons for the empty work composer, or null for other presets.
 		*/
-		function WorkTaskCards({ sessionId, useSessions, useInput, inputActions, disabled, onRequestWorkspace, t }) {
+		function WorkTaskCards({ sessionId, useSessions, useInput, inputActions, disabled, onRequestWorkspace, usePreferences, t }) {
 			const work = useSessions((state) => sessionId === void 0 || isGenerationWorkSession(state.byId[sessionId]));
+			const relayout = usePreferences((s) => (s.boundTaskMode ?? s.taskMode) === "relayout");
 			const input = useInput((state) => state);
 			const root = (0, react.useRef)(null);
 			if (!work) return null;
@@ -6120,11 +6174,11 @@ window.__ModuleLoader__.load({
 				"aria-label": t("workTasks.label"),
 				children: [/* @__PURE__ */ (0, react_jsx_runtime.jsx)("p", {
 					className: WorkTaskCards_module_css_default.hint,
-					children: t("current.startHint")
+					children: t(relayout ? "workMode.editHint" : "current.startHint")
 				}), (0, react.createElement)(WorkOnboarding, {
 					en: t("workTasks.label") !== "从一个工作任务开始",
 					onStart: () => choose(t("workTasks.deck.prompt"))
-				}), /* @__PURE__ */ (0, react_jsx_runtime.jsx)("div", {
+				}), relayout ? (0, react.createElement)(WorkEditStart, { choose, available, editing, onRequestWorkspace, t }) : /* @__PURE__ */ (0, react_jsx_runtime.jsx)("div", {
 					className: WorkTaskCards_module_css_default.grid,
 					children: TASKS.map((task, index) => /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("button", {
 						type: "button",
@@ -6158,6 +6212,50 @@ window.__ModuleLoader__.load({
 						]
 					}, task))
 				})]
+			});
+		}
+		//#endregion
+		//#region src/client/WorkModeSwitch.tsx
+		/** op219: the two PinTaste modes, chosen in the middle of the header (ChatGPT-style). */
+		const WORK_MODE_CSS = ".wuyuModeSwitch{display:inline-flex;align-items:center;gap:2px;padding:3px;border-radius:12px;background:var(--dsw-alias-bg-l2,#eef1f6);border:1px solid var(--dsw-alias-border-l2,#dfe4ec)}.wuyuModeSwitch button{border:0;background:transparent;color:var(--dsw-alias-label-secondary,#5b6478);font:inherit;font-size:14px;font-weight:500;line-height:1;padding:9px 16px;border-radius:9px;cursor:pointer;white-space:nowrap}.wuyuModeSwitch button[aria-checked=true]{background:var(--dsw-alias-bg-base,#fff);color:var(--dsw-alias-label-primary,#1f2a44);box-shadow:0 1px 2px rgba(31,42,68,.14)}.wuyuModeSwitch button:disabled{cursor:not-allowed}.wuyuModeSwitch button:disabled:not([aria-checked=true]){opacity:.45}.wuyuModeSwitch button:focus-visible{outline:2px solid #2563eb;outline-offset:1px}@media(max-width:640px){.wuyuModeSwitch button{padding:8px 10px;font-size:13px}}@media(min-width:1181px){header[data-wuyu-mode=work] .AQmqEG_utilities{flex-wrap:nowrap}header[data-wuyu-mode=work] .AQmqEG_utilities *{white-space:nowrap;flex-shrink:0}}";
+		if (typeof document !== "undefined" && !document.querySelector("style[data-wuyu-mode-switch]")) {
+			const tag = document.createElement("style");
+			tag.dataset.wuyuModeSwitch = "";
+			tag.textContent = WORK_MODE_CSS;
+			document.head.appendChild(tag);
+		}
+		function WorkModeSwitch({ sessionId, useSessions, usePreferences, chooseTask, onRequestWorkspace, t }) {
+			const work = useSessions((state) => sessionId === void 0 || isGenerationWorkSession(state.byId[sessionId]));
+			const mode = usePreferences((s) => s.boundTaskMode ?? s.taskMode);
+			const bound = usePreferences((s) => s.boundTaskMode !== null);
+			const status = usePreferences((s) => s.status);
+			const [busy, setBusy] = (0, react.useState)(false);
+			const [failed, setFailed] = (0, react.useState)(false);
+			if (!work) return null;
+			const pick = (next) => {
+				if (next === mode || busy) return;
+				if (sessionId === void 0) { onRequestWorkspace?.(); return; }
+				setBusy(true); setFailed(false);
+				chooseTask(next).catch(() => setFailed(true)).finally(() => setBusy(false));
+			};
+			const locked = bound || busy || status === "saving";
+			const option = (value, label) => /* @__PURE__ */ (0, react_jsx_runtime.jsx)("button", {
+				type: "button",
+				role: "radio",
+				"aria-checked": mode === value,
+				disabled: locked && mode !== value,
+				title: bound && mode !== value ? t("workMode.locked") : void 0,
+				onClick: () => pick(value),
+				children: label
+			}, value);
+			return /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("div", {
+				className: "wuyuModeSwitch",
+				role: "radiogroup",
+				"aria-label": t("workMode.label"),
+				"data-mode": mode,
+				"data-failed": failed ? "" : void 0,
+				title: failed ? t("workMode.failed") : void 0,
+				children: [option("create", t("workMode.create")), option("relayout", t("workMode.relayout"))]
 			});
 		}
 		//#endregion
@@ -10255,6 +10353,14 @@ window.__ModuleLoader__.load({
 					refreshPreferences: async () => {}
 				} : preferenceInjected(sessionId)
 			}, WorkTaskCards));
+			ctx.slots.inject("conversation.work.mode", () => ctx.slots.register({
+				name: "conversation.work.mode",
+				locale: NS,
+				inject: (sessionId) => sessionId === void 0 ? {
+					hooks: { preferences: emptyPreferences },
+					chooseTask: async () => {}
+				} : { hooks: { preferences: pageCount(sessionId).state }, chooseTask: (mode) => selectTask(sessionId, mode) }
+			}, WorkModeSwitch));
 			const reviewInjected = (_sessionId, actions) => ({
 				openPanel: (handle, projectId, target) => {
 					actions.setProject(handle, projectId);

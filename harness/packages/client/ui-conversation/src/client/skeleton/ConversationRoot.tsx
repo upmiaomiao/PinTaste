@@ -376,7 +376,7 @@ export function ConversationRoot({
 
   return (
     <div ref={rootResizeRef} className={css.root} data-phase={phase}>
-      <WorkModeHeader t={t} account={renderSlot('conversation.work.account', {})} />
+      <WorkModeHeader t={t} account={renderSlot('conversation.work.account', {})} mode={renderSlot('conversation.work.mode', { hero })} />
       {sessionId === undefined ? null : renderSlot('conversation.session.header', {})}
       <div className={css.body}>
         <div className={css.scrollBody} data-conversation-scroll="">

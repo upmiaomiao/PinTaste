@@ -93,6 +93,8 @@ declare module '@deepseek-ai/dsh-client-ui-slots' {
   interface SlotMap {
     /** Verified work-account balances, including before a Session exists. */
     'conversation.work.account': { kind: 'single'; scope: 'root' }
+    /** op219: PinTaste mode switch in the middle of the Work header (also before a Session exists). */
+    'conversation.work.mode': { kind: 'single'; scope: 'session-maybe' }
     /** Strict per-Session Conversation body. */
     'conversation.session': { kind: 'single'; scope: 'session' }
     /** Strict per-Session title, actions, and View navigation. */

@@ -14295,7 +14295,7 @@ window.__ModuleLoader__.load({
 		}
 		//#endregion
 		//#region \0dsh-css:/opt/wuyu-staging/releases/conversation-config-12-20261104/candidate/harness/packages/client/ui-conversation/src/client/skeleton/WorkModeHeader.module.css.mjs
-		const css$5 = ".IfhHRG_root{border-bottom:.5px solid var(--dsw-alias-border-l2);box-sizing:border-box;background:var(--dsw-alias-bg-base);flex-wrap:wrap;flex:none;justify-content:space-between;align-items:center;gap:12px 20px;min-height:64px;padding:12px 24px;display:flex}.IfhHRG_identity{align-items:center;gap:12px;min-width:0;display:flex}.IfhHRG_name{color:var(--dsw-alias-label-primary);white-space:nowrap;font-size:16px;font-weight:600}.IfhHRG_domain{color:var(--dsw-alias-label-tertiary);font-size:12px}.IfhHRG_utilities{flex-wrap:wrap;justify-content:flex-end;align-items:center;gap:10px;min-width:0;max-width:100%;margin-left:auto;display:flex}@media (width<=650px){.IfhHRG_root{min-height:60px;padding:10px 16px}.IfhHRG_domain{display:none}}@media (width<=460px){.IfhHRG_root{align-items:center;gap:10px;padding:12px}.IfhHRG_identity{width:100%}.IfhHRG_name{font-size:15px}.IfhHRG_utilities{justify-content:flex-end;gap:6px;width:100%;margin:0}}";
+		const css$5 = ".IfhHRG_root{border-bottom:.5px solid var(--dsw-alias-border-l2);box-sizing:border-box;background:var(--dsw-alias-bg-base);flex:none;align-items:center;gap:12px 20px;min-height:64px;padding:12px 24px;display:grid;grid-template-columns:1fr auto 1fr}.IfhHRG_mode{justify-self:center;display:flex;align-items:center;min-width:0}.IfhHRG_mode:empty{display:none}.IfhHRG_root>.IfhHRG_utilities{flex-wrap:nowrap}@media (width<=1180px){.IfhHRG_root{grid-template-columns:minmax(0,1fr) auto!important;row-gap:10px!important}.IfhHRG_root>.IfhHRG_mode{grid-row:2;grid-column:1/-1;justify-self:center}.IfhHRG_root>.IfhHRG_identity{width:auto!important}.IfhHRG_root>.IfhHRG_utilities{width:auto!important;margin-left:auto!important}}@media (width<=640px){.IfhHRG_root>.IfhHRG_mode{justify-self:stretch}.IfhHRG_root>.IfhHRG_mode>*{width:100%}.IfhHRG_root>.IfhHRG_mode>*>button{flex:1}}.IfhHRG_identity{align-items:center;gap:12px;min-width:0;display:flex}.IfhHRG_name{color:var(--dsw-alias-label-primary);white-space:nowrap;font-size:16px;font-weight:600}.IfhHRG_domain{color:var(--dsw-alias-label-tertiary);font-size:12px}.IfhHRG_utilities{flex-wrap:wrap;justify-content:flex-end;align-items:center;gap:10px;min-width:0;max-width:100%;margin-left:auto;display:flex}@media (width<=650px){.IfhHRG_root{min-height:60px;padding:10px 16px}.IfhHRG_domain{display:none}}@media (width<=460px){.IfhHRG_root{align-items:center;gap:10px;padding:12px}.IfhHRG_identity{width:100%}.IfhHRG_name{font-size:15px}.IfhHRG_utilities{justify-content:flex-end;gap:6px;width:100%;margin:0}}";
 		const tagId$5 = "@deepseek-ai/dsh-client-ui-conversation/WorkModeHeader.module.css";
 		if (typeof document !== "undefined" && document.querySelector("style[data-plugin-css=" + JSON.stringify(tagId$5) + "]") === null) {
 			const tag = document.createElement("style");
@@ -14307,6 +14307,7 @@ window.__ModuleLoader__.load({
 		var WorkModeHeader_module_css_default = {
 			"domain": "IfhHRG_domain",
 			"identity": "IfhHRG_identity",
+			"mode": "IfhHRG_mode",
 			"name": "IfhHRG_name",
 			"root": "IfhHRG_root",
 			"utilities": "IfhHRG_utilities"
@@ -14314,7 +14315,7 @@ window.__ModuleLoader__.load({
 		//#endregion
 		//#region src/client/skeleton/WorkModeHeader.tsx
 		/** Work identity and account controls remain within the work application. */
-		function WorkModeHeader({ t, account }) {
+		function WorkModeHeader({ t, account, mode }) {
 			return /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("header", {
 				className: WorkModeHeader_module_css_default.root,
 				"data-wuyu-mode": "work",
@@ -14327,6 +14328,10 @@ window.__ModuleLoader__.load({
 						className: WorkModeHeader_module_css_default.domain,
 						children: t("work.domain")
 					})]
+				}), /* @__PURE__ */ (0, react_jsx_runtime.jsx)("div", {
+					className: WorkModeHeader_module_css_default.mode,
+					"data-wuyu-work-mode": "",
+					children: mode
 				}), /* @__PURE__ */ (0, react_jsx_runtime.jsx)("div", {
 					className: WorkModeHeader_module_css_default.utilities,
 					children: account
@@ -14643,7 +14648,8 @@ window.__ModuleLoader__.load({
 				children: [
 					/* @__PURE__ */ (0, react_jsx_runtime.jsx)(WorkModeHeader, {
 						t,
-						account: renderSlot("conversation.work.account", {})
+						account: renderSlot("conversation.work.account", {}),
+						mode: renderSlot("conversation.work.mode", { hero })
 					}),
 					sessionId === void 0 ? null : renderSlot("conversation.session.header", {}),
 					/* @__PURE__ */ (0, react_jsx_runtime.jsxs)("div", {
@@ -16270,6 +16276,10 @@ window.__ModuleLoader__.load({
 					"conversation.work.account": {
 						kind: "single",
 						scope: "root"
+					},
+					"conversation.work.mode": {
+						kind: "single",
+						scope: "session-maybe"
 					},
 					"conversation.session": {
 						kind: "single",

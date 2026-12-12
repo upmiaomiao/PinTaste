@@ -34,6 +34,7 @@ import { ComposerMaterialCards } from './ComposerMaterialCards.tsx'
 import { WorkUtilities, PlatformSettingsLink, PlatformHistoryLink } from './WorkUtilities.tsx'
 import { createWorkShellStore, readWorkIdentity } from './work-shell.ts'
 import { WorkTaskCards } from './WorkTaskCards.tsx'
+import { WorkModeSwitch } from './WorkModeSwitch.tsx'
 import { WorkVoiceInput } from './WorkVoiceInput.tsx'
 import { SearchModeToggle } from './SearchModeToggle.tsx'
 import { PresentationTaskMode } from './PresentationTaskMode.tsx'
@@ -166,6 +167,8 @@ export function apply(ctx: ClientContext): void {
   ctx.slots.inject('sidebar.brand.mark', () => ctx.slots.register({name:'sidebar.brand.mark',priority:-5}, WuyuBrandMark))
   ctx.slots.inject('conversation.hero.brand.mark', () => ctx.slots.register({name:'conversation.hero.brand.mark',priority:-5}, WuyuBrandMark))
   ctx.slots.inject('conversation.hero.suggestions', () => ctx.slots.register({name:'conversation.hero.suggestions',locale:NS,inject:(sessionId:SessionId|undefined)=>sessionId===undefined?{hooks:{preferences:emptyPreferences},editPreferences:()=>{},chooseTask:async()=>{},savePreferences:async()=>{},reloadPreferences:async()=>{},refreshPreferences:async()=>{}}:preferenceInjected(sessionId)}, WorkTaskCards))
+  // op219: the mode switch in the middle of the Work header.
+  ctx.slots.inject('conversation.work.mode', () => ctx.slots.register({name:'conversation.work.mode',locale:NS,inject:(sessionId:SessionId|undefined)=>sessionId===undefined?{hooks:{preferences:emptyPreferences},chooseTask:async()=>{}}:{hooks:{preferences:pageCount(sessionId).state},chooseTask:(mode:'create'|'relayout')=>selectTask(sessionId,mode)}}, WorkModeSwitch))
   const reviewInjected = (_sessionId: SessionId, actions: BoundActions<typeof store>) => ({
           openPanel: (handle: string, projectId?: string, target?: import('./preview-target.ts').PreviewTarget) => {
             actions.setProject(handle, projectId)
