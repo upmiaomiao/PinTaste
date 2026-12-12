@@ -1,6 +1,7 @@
 """Authentication controller - login, register, current user"""
 import re
 import hmac
+import hashlib
 import logging
 import threading
 
@@ -16,8 +17,56 @@ logger = logging.getLogger(__name__)
 auth_bp = Blueprint('auth', __name__, url_prefix='/api/auth')
 
 USERNAME_RE = re.compile(r'^[A-Za-z0-9_]{3,80}$')
+EMAIL_RE = re.compile(r'^[^\s@]{1,64}@[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+$')
 MIN_PASSWORD_LEN = 6
+MIN_EMAIL_PASSWORD_LEN = 8
+SESSION_COOKIE = 'banana_staging_auth_token'
 REGISTRATION_LOCK = threading.Lock()
+
+
+def _normalize_email(value):
+    if not isinstance(value, str):
+        return None
+    value = value.strip().lower()
+    return value if len(value) <= 254 and EMAIL_RE.match(value) else None
+
+
+def _username_for_email(email):
+    # username stays NOT NULL + unique for old code paths; derive a stable one from the email.
+    return 'u_' + hashlib.sha256(email.encode('utf-8')).hexdigest()[:24]
+
+
+def _session_response(user, status_code=200):
+    """op218: the backend owns the work session cookie (httponly), the page never writes it."""
+    token = generate_token(user.id, user.role)
+    response = success_response({'token': token, 'user': user.to_dict()}, status_code=status_code)
+    target = response[0] if isinstance(response, tuple) else response
+    max_age = int(current_app.config.get('JWT_ACCESS_TOKEN_EXPIRES', 86400))
+    target.set_cookie(SESSION_COOKIE, token, max_age=max_age, httponly=True, secure=True, samesite='Lax', path='/')
+    target.headers['Cache-Control'] = 'no-store'
+    return response
+
+
+def _claim_shadow(email, password):
+    """Same-email claim of the shadow work account (identity_<uuid>) this person owned before.
+
+    Proof, not just a matching email: the Q&A platform must accept this same email and password
+    (PinTaste does no email verification, so an email alone would let anyone take over someone
+    else's projects). Any failure means "nothing to claim"; registration still works.
+    Returns (user, work_admin) or (None, False).
+    """
+    try:
+        from services.wuyu_identity import claim_lookup
+        found = claim_lookup(email, password)
+    except Exception:
+        logger.warning("Shadow claim lookup unavailable; registering without claim")
+        return None, False
+    if not found:
+        return None, False
+    user = db.session.get(User, found['work_user_id'])
+    if user is None or user.email or not user.username.startswith('identity_'):
+        return None, False
+    return user, found['work_admin']
 
 
 def _validate_credentials(username, password):
@@ -58,10 +107,12 @@ def _client_address():
 
 @auth_bp.route('/register', methods=['POST'])
 def register():
-    """Register a new user. First-ever user becomes admin."""
+    """Register a PinTaste account by email. First-ever user becomes admin."""
+    payload = request.get_json(silent=True)
+    if isinstance(payload, dict) and 'email' in payload:
+        return _register_email(payload)
     from services.wuyu_identity import enabled
     if enabled():return error_response('CENTRAL_REGISTRATION_REQUIRED','请在无隅 AI 平台完成统一注册。',409)
-    payload = request.get_json(silent=True)
     username, password = _read_credentials(payload)
 
     err = _validate_credentials(username, password)
@@ -88,11 +139,71 @@ def register():
     return success_response({'token': token, 'user': user.to_dict()}, status_code=201)
 
 
+def _register_email(payload):
+    email = _normalize_email(payload.get('email'))
+    password = payload.get('password')
+    if not email:
+        return error_response('INVALID_EMAIL', '邮箱格式不对，请检查一下。', 400)
+    if not isinstance(password, str) or len(password) < MIN_EMAIL_PASSWORD_LEN:
+        return error_response('WEAK_PASSWORD', '密码至少 8 位。', 400)
+    if len(password.encode('utf-8')) > 72:
+        return error_response('PASSWORD_TOO_LONG', '密码太长，请控制在 72 个字节以内。', 400)
+    address = _client_address()
+    from services import wuyu_login_throttle as throttle
+    wait = throttle.retry_after('register:' + address, address)
+    if wait:
+        response, status = error_response('TOO_MANY_ATTEMPTS', '尝试次数太多，请稍后再试。', 429)
+        response.headers['Retry-After'] = str(wait)
+        return response, status
+    throttle.record_failure('register:' + address, address)  # every attempt counts toward the per-address cap
+    with REGISTRATION_LOCK:
+        if User.query.filter_by(email=email).first():
+            return error_response('EMAIL_TAKEN', '这个邮箱已经注册过，请直接登录。', 409)
+        claimed, work_admin = _claim_shadow(email, password)
+        if claimed is not None:
+            claimed.email = email
+            claimed.password_hash = _hash_password(password)
+            if work_admin:
+                claimed.role = 'admin'  # the platform gave this account work_admin; keep it after the move
+            user = claimed
+            logger.info("PinTaste account claimed shadow work account %s", user.id)
+        else:
+            is_first = User.query.count() == 0
+            user = User(username=_username_for_email(email), email=email,
+                        password_hash=_hash_password(password), role='admin' if is_first else 'employee')
+            db.session.add(user)
+        try:
+            db.session.commit()
+        except Exception:
+            db.session.rollback()
+            return error_response('EMAIL_TAKEN', '这个邮箱已经注册过，请直接登录。', 409)
+    try:
+        # Existing quota rules, unchanged: one-time signup 600 + today's 1200 (QuotaService._ensure).
+        from services.wuyu_quota import get_quota_service
+        get_quota_service().summary(user.id)
+    except Exception:
+        logger.exception("Signup quota provisioning deferred for %s", user.id)
+    response = _session_response(user, status_code=201)
+    body = response[0] if isinstance(response, tuple) else response
+    data = body.get_json()
+    data['data']['claimed'] = claimed is not None
+    body.set_data(__import__('json').dumps(data, ensure_ascii=False))
+    return response
+
+
 @auth_bp.route('/login', methods=['POST'])
 def login():
     """Authenticate a user and return a JWT."""
     payload = request.get_json(silent=True)
-    username, password = _read_credentials(payload)
+    email = None
+    if isinstance(payload, dict) and 'email' in payload:
+        email = _normalize_email(payload.get('email'))
+        password = payload.get('password') if isinstance(payload.get('password'), str) else None
+        username = email
+        if not email:
+            return error_response('INVALID_CREDENTIALS', 'Invalid email or password', 401)
+    else:
+        username, password = _read_credentials(payload)
 
     if not username or not password:
         return bad_request('Username and password are required.')
@@ -105,11 +216,13 @@ def login():
         response.headers['Retry-After'] = str(wait)
         return response, status
 
-    user = User.query.filter_by(username=username).first()
+    user = User.query.filter_by(email=email).first() if email else User.query.filter_by(username=username).first()
     if not user or not _check_password(password, user.password_hash):
         throttle.record_failure(username, address)
         return error_response('INVALID_CREDENTIALS', 'Invalid username or password', 401)
     throttle.record_success(username, address)
+    if user.email:
+        return _session_response(user)
 
     from services.wuyu_identity import enabled,lookup,IdentityFailure
     if enabled():
@@ -128,6 +241,16 @@ def me():
     return success_response(request.current_user.to_dict())
 
 
+@auth_bp.route('/logout', methods=['POST'])
+def logout():
+    """op218: end the PinTaste session on this browser."""
+    response = success_response({'logged_out': True})
+    target = response[0] if isinstance(response, tuple) else response
+    target.delete_cookie(SESSION_COOKIE, path='/', secure=True, httponly=True, samesite='Lax')
+    target.headers['Cache-Control'] = 'no-store'
+    return response
+
+
 @auth_bp.route('/workspace-access', methods=['GET'])
 @jwt_required
 def workspace_access():
@@ -143,7 +266,8 @@ def workspace_access():
         and len(secret.encode('utf-8')) >= 32
         and hmac.compare_digest(supplied.encode('utf-8'), secret.encode('utf-8'))
     )
-    if request.current_user.role != 'admin' and not tenant_access:
+    # op218: PinTaste accounts (own email login) get the workspace by default.
+    if request.current_user.role != 'admin' and not tenant_access and not getattr(request.current_user, 'email', None):
         return error_response(
             'WORKSPACE_NOT_ENABLED',
             '账号已创建，工作空间待开通。请联系管理员。',

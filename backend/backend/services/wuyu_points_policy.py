@@ -35,9 +35,9 @@ class PointsPolicyMixin:
             return self._policy(conn)
 
     def _authorize_admin(self, actor_id):
-        from .wuyu_identity import enabled, lookup, IdentityFailure
+        from .wuyu_identity import enabled, lookup, IdentityFailure, standalone_user_id
         from .wuyu_quota import QuotaError
-        if enabled():
+        if enabled() and not standalone_user_id(actor_id):
             try:
                 identity = lookup(work_user_id=actor_id)
                 allowed = identity['permissions'].get('work_quota_admin') is True and identity['permissions'].get('work') is True

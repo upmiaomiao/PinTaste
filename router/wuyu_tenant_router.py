@@ -1557,8 +1557,7 @@ def create_app(config, *, resolver=None):
                 return stream
         except web.HTTPUnauthorized:
             if request.method == 'GET' and not request.path.startswith('/api/') and not agent_path(request.path):
-                if config.get('identity_enabled')and request.cookies.get('wuyu_staging_identity_session'):
-                    raise web.HTTPFound('/api/auth/sso')from None
+                # op218: PinTaste has its own login page; never bounce into the platform SSO.
                 raise web.HTTPFound(config.get('identity_login_url','/login')) from None
             raise
         except (ClientError, OSError, TimeoutError):

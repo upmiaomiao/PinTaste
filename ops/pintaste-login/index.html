@@ -1,0 +1,447 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#1F2A44">
+<meta name="robots" content="noindex, nofollow">
+<title>登录 | PinTaste</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect x='9' y='1' width='14' height='13' rx='2.5' fill='%23C8442F'/%3E%3Ccircle cx='16' cy='6.2' r='2.4' fill='%23fff'/%3E%3Cpath d='M14.8 7.6h2.4l.7 4h-3.8z' fill='%23fff'/%3E%3Crect x='1' y='17' width='14' height='14' rx='2.5' fill='%231F2A44'/%3E%3Crect x='17' y='17' width='14' height='14' rx='2.5' fill='%231F2A44'/%3E%3C/svg%3E">
+<style>
+  :root {
+    --ink: #1F2A44;
+    --ink-2: #2B3858;
+    --ink-3: #3A486B;
+    --lock: #C8442F;
+    --canvas: #FFFFFF;
+    --slate: #EEF1F6;
+    --line: #D5DBE5;
+    --muted: #5B6478;
+    --focus: #2563EB;
+    --error: #B42318;
+    --font: "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans SC", "Source Han Sans SC", system-ui, sans-serif;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; }
+  body {
+    font-family: var(--font);
+    color: var(--ink);
+    background: var(--canvas);
+    font-size: 15px;
+    line-height: 1.6;
+    -webkit-font-smoothing: antialiased;
+  }
+  .page {
+    min-height: 100%;
+    display: grid;
+    grid-template-columns: minmax(380px, 46%) 1fr;
+  }
+
+  /* ---------- art panel ---------- */
+  .art {
+    position: relative;
+    background: var(--ink);
+    color: #fff;
+    padding: 40px 48px 44px;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+  .brand { display: flex; align-items: center; gap: 10px; }
+  .brand svg { width: 26px; height: 26px; }
+  .brand b { font-size: 19px; font-weight: 600; letter-spacing: .01em; }
+  .stage {
+    flex: 1;
+    display: grid;
+    place-items: center;
+    padding: 36px 0 28px;
+  }
+  /* The mark, rebuilt from slide frames: one red keyhole slide on top of two deck slides. */
+  .mark {
+    width: min(100%, 440px);
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 18px;
+  }
+  .slide {
+    aspect-ratio: 16 / 10;
+    border-radius: 14px;
+    background: var(--ink-2);
+    border: 1px solid var(--ink-3);
+    padding: 9% 10%;
+    display: flex;
+    flex-direction: column;
+    gap: 9%;
+  }
+  .slide i { display: block; height: 7%; border-radius: 3px; background: var(--ink-3); }
+  .slide i:first-child { width: 55%; height: 10%; background: #4A5A80; }
+  .slide i:nth-child(2) { width: 88%; }
+  .slide i:nth-child(3) { width: 70%; }
+  .slide .cols { flex: 1; display: grid; grid-template-columns: repeat(3, 1fr); gap: 8%; }
+  .slide .cols span { border-radius: 4px; background: var(--ink-3); }
+  .slide.key {
+    grid-column: 1 / span 2;
+    justify-self: center;
+    width: calc(50% - 9px);
+    background: var(--lock);
+    border-color: var(--lock);
+    display: grid;
+    place-items: center;
+    padding: 0;
+  }
+  .slide.key svg { width: 34%; height: auto; }
+  .tagline {
+    font-size: clamp(26px, 2.6vw, 34px);
+    line-height: 1.35;
+    font-weight: 600;
+    letter-spacing: .02em;
+    margin: 0;
+  }
+  .tagline small {
+    display: block;
+    margin-top: 10px;
+    font-size: 15px;
+    font-weight: 400;
+    letter-spacing: 0;
+    color: #B9C2D6;
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .slide { animation: settle .7s cubic-bezier(.2,.8,.2,1) both; }
+    .slide:nth-child(2) { animation-delay: .08s; }
+    .slide:nth-child(3) { animation-delay: .16s; }
+    .slide.key { animation: drop .8s .3s cubic-bezier(.2,.9,.25,1.15) both; }
+    @keyframes settle { from { opacity: 0; transform: translateY(14px); } }
+    @keyframes drop { from { opacity: 0; transform: translateY(-26px); } }
+  }
+
+  /* ---------- form side ---------- */
+  .side {
+    display: flex;
+    flex-direction: column;
+    padding: 40px 56px 32px;
+  }
+  .form-wrap {
+    flex: 1;
+    display: flex;
+    align-items: center;
+  }
+  .box { width: 100%; max-width: 380px; }
+  h1 { font-size: 28px; line-height: 1.3; font-weight: 600; margin: 0 0 6px; letter-spacing: .01em; }
+  .lede { margin: 0 0 28px; color: var(--muted); }
+  form { display: grid; gap: 16px; }
+  .field { display: grid; gap: 6px; }
+  .field > span { font-size: 14px; font-weight: 500; }
+  .input {
+    position: relative;
+    display: flex;
+    align-items: center;
+  }
+  input {
+    width: 100%;
+    font: inherit;
+    color: var(--ink);
+    height: 46px;
+    padding: 0 14px;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    background: #fff;
+    transition: border-color .15s;
+  }
+  input::placeholder { color: #98A1B3; }
+  input:hover { border-color: #B8C1D1; }
+  input:focus { outline: none; border-color: var(--focus); box-shadow: 0 0 0 3px rgba(37, 99, 235, .18); }
+  input[aria-invalid="true"] { border-color: var(--error); }
+  .input input { padding-right: 64px; }
+  .reveal {
+    position: absolute;
+    right: 6px;
+    height: 34px;
+    padding: 0 10px;
+    border: 0;
+    border-radius: 7px;
+    background: transparent;
+    color: var(--muted);
+    font: inherit;
+    font-size: 13px;
+    cursor: pointer;
+  }
+  .reveal:hover { background: var(--slate); color: var(--ink); }
+  .error {
+    margin: 0;
+    padding: 10px 12px;
+    border-radius: 8px;
+    background: #FEF3F2;
+    color: var(--error);
+    font-size: 14px;
+  }
+  .submit {
+    height: 48px;
+    margin-top: 4px;
+    border: 0;
+    border-radius: 10px;
+    background: var(--ink);
+    color: #fff;
+    font: inherit;
+    font-size: 16px;
+    font-weight: 600;
+    letter-spacing: .04em;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+  }
+  .submit:hover { background: #29365A; }
+  .submit:disabled { opacity: .65; cursor: progress; }
+  .spinner {
+    width: 16px; height: 16px;
+    border-radius: 50%;
+    border: 2px solid rgba(255,255,255,.35);
+    border-top-color: #fff;
+    display: none;
+  }
+  .submit[data-busy="true"] .spinner { display: block; animation: spin .8s linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .switch { margin: 20px 0 0; color: var(--muted); }
+  .link {
+    border: 0; padding: 0; background: none;
+    font: inherit; color: var(--ink); font-weight: 600;
+    text-decoration: underline; text-underline-offset: 3px; text-decoration-thickness: 1px;
+    cursor: pointer;
+  }
+  .note {
+    margin-top: 28px;
+    padding: 14px 16px;
+    border-left: 3px solid var(--line);
+    background: var(--slate);
+    border-radius: 0 8px 8px 0;
+    font-size: 14px;
+    color: #3D4760;
+    display: grid;
+    gap: 6px;
+  }
+  .note p { margin: 0; }
+  .foot { font-size: 13px; color: var(--muted); }
+  .foot a { color: var(--ink); }
+
+  :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+  input:focus-visible { outline: none; }
+  [hidden] { display: none !important; }
+
+  /* ---------- narrow screens ---------- */
+  @media (max-width: 860px) {
+    .page { grid-template-columns: 1fr; }
+    .art { padding: 22px 24px 24px; }
+    .stage { padding: 20px 0 16px; }
+    .mark { width: min(70%, 260px); gap: 10px; }
+    .slide { border-radius: 9px; }
+    .slide.key { width: calc(50% - 5px); }
+    .tagline { font-size: 22px; }
+    .tagline small { font-size: 14px; margin-top: 6px; }
+    .side { padding: 28px 24px 24px; }
+    .form-wrap { align-items: flex-start; }
+  }
+</style>
+</head>
+<body>
+<main class="page">
+  <section class="art" aria-label="PinTaste">
+    <div class="brand">
+      <svg viewBox="0 0 32 32" aria-hidden="true"><rect x="9" y="1" width="14" height="13" rx="2.5" fill="#C8442F"/><circle cx="16" cy="6.2" r="2.4" fill="#fff"/><path d="M14.8 7.6h2.4l.7 4h-3.8z" fill="#fff"/><rect x="1" y="17" width="14" height="14" rx="2.5" fill="#fff"/><rect x="17" y="17" width="14" height="14" rx="2.5" fill="#fff"/></svg>
+      <b>PinTaste</b>
+    </div>
+    <div class="stage" aria-hidden="true">
+      <div class="mark">
+        <div class="slide key">
+          <svg viewBox="0 0 40 48"><circle cx="20" cy="15" r="11" fill="#fff"/><path d="M14 22h12l3.5 24h-19z" fill="#fff"/></svg>
+        </div>
+        <div class="slide"><i></i><i></i><i></i><div class="cols"><span></span><span></span><span></span></div></div>
+        <div class="slide"><i></i><i></i><i></i><div class="cols"><span></span><span></span><span></span></div></div>
+      </div>
+    </div>
+    <p class="tagline">直通专业品味的密码<small>一句话或一份资料，做成一套像样的 PPT。</small></p>
+  </section>
+
+  <section class="side">
+    <div class="form-wrap">
+      <div class="box">
+        <h1 id="heading">登录 PinTaste</h1>
+        <p class="lede" id="lede">用邮箱和密码登录，继续做 PPT。</p>
+
+        <form id="form" novalidate>
+          <label class="field">
+            <span>邮箱</span>
+            <input id="email" type="email" name="email" autocomplete="email" inputmode="email" maxlength="254" placeholder="name@company.com" required>
+          </label>
+          <label class="field">
+            <span>密码</span>
+            <span class="input">
+              <input id="password" type="password" name="password" autocomplete="current-password" maxlength="72" placeholder="输入密码" required>
+              <button class="reveal" type="button" data-reveal="password" aria-pressed="false">显示</button>
+            </span>
+          </label>
+          <label class="field" id="confirmField" hidden>
+            <span>确认密码</span>
+            <span class="input">
+              <input id="confirm" type="password" name="confirm" autocomplete="new-password" maxlength="72" placeholder="再输一次">
+              <button class="reveal" type="button" data-reveal="confirm" aria-pressed="false">显示</button>
+            </span>
+          </label>
+          <p class="error" id="error" role="alert" hidden></p>
+          <button class="submit" id="submit" type="submit" data-busy="false"><span class="spinner" aria-hidden="true"></span><span id="submitLabel">登录</span></button>
+        </form>
+
+        <p class="switch"><span id="switchPrompt">还没有账号？</span> <button class="link" id="switchMode" type="button">创建账号</button></p>
+
+        <div class="note" id="registerNote" hidden>
+          <p>新账号赠送 600 积分，之后每天再送 1200 积分，当天有效。</p>
+          <p>在无隅 AI 里用过 PPT 工作台？用同一个邮箱、同一个密码注册，之前的项目和积分会接回来。</p>
+        </div>
+      </div>
+    </div>
+    <p class="foot">无隅 AI 问答是另一套账号，请在 <a id="qaLink" href="https://test-ai.wuyullm.com/">无隅 AI</a> 登录。忘记密码请联系管理员重置。</p>
+  </section>
+</main>
+
+<script>
+(() => {
+  'use strict';
+  const $ = id => document.getElementById(id);
+  const form = $('form'), email = $('email'), password = $('password'), confirm = $('confirm');
+  const submit = $('submit'), errorBox = $('error');
+  let registering = false, busy = false;
+
+  // The Q&A link follows the environment: test-pintaste -> test-ai, pintaste -> ai.
+  if (location.hostname === 'pintaste.wuyullm.com') $('qaLink').href = 'https://ai.wuyullm.com/';
+
+  function showError(message, field) {
+    errorBox.textContent = message || '';
+    errorBox.hidden = !message;
+    for (const input of [email, password, confirm]) input.removeAttribute('aria-invalid');
+    if (field) { field.setAttribute('aria-invalid', 'true'); field.focus(); }
+  }
+
+  function setMode() {
+    if (busy) return;
+    registering = location.hash === '#register';
+    $('heading').textContent = registering ? '创建 PinTaste 账号' : '登录 PinTaste';
+    $('lede').textContent = registering ? '用邮箱注册，密码至少 8 位。' : '用邮箱和密码登录，继续做 PPT。';
+    $('submitLabel').textContent = registering ? '创建账号' : '登录';
+    $('switchPrompt').textContent = registering ? '已有账号？' : '还没有账号？';
+    $('switchMode').textContent = registering ? '去登录' : '创建账号';
+    $('confirmField').hidden = !registering;
+    $('registerNote').hidden = !registering;
+    password.autocomplete = registering ? 'new-password' : 'current-password';
+    password.placeholder = registering ? '至少 8 位' : '输入密码';
+    confirm.required = registering;
+    password.value = ''; confirm.value = '';
+    for (const button of document.querySelectorAll('[data-reveal]')) {
+      $(button.dataset.reveal).type = 'password';
+      button.textContent = '显示';
+      button.setAttribute('aria-pressed', 'false');
+    }
+    document.title = (registering ? '创建账号' : '登录') + ' | PinTaste';
+    showError('');
+  }
+
+  $('switchMode').addEventListener('click', () => { location.hash = registering ? 'login' : 'register'; });
+  window.addEventListener('hashchange', setMode);
+  for (const input of [email, password, confirm]) {
+    input.addEventListener('input', () => { input.removeAttribute('aria-invalid'); if (!errorBox.hidden) showError(''); });
+  }
+  for (const button of document.querySelectorAll('[data-reveal]')) {
+    button.addEventListener('click', () => {
+      const input = $(button.dataset.reveal), shown = input.type === 'password';
+      input.type = shown ? 'text' : 'password';
+      button.textContent = shown ? '隐藏' : '显示';
+      button.setAttribute('aria-pressed', String(shown));
+    });
+  }
+
+  const messages = {
+    INVALID_CREDENTIALS: '邮箱或密码不对，请重新输入。',
+    EMAIL_TAKEN: '这个邮箱已经注册过，请直接登录。',
+    USERNAME_TAKEN: '这个邮箱已经注册过，请直接登录。',
+    TOO_MANY_ATTEMPTS: '尝试次数太多，请稍后再试。',
+    RATE_LIMITED: '尝试次数太多，请稍后再试。',
+    REGISTRATION_CLOSED: '暂未开放注册，请联系管理员开通。',
+    INVALID_EMAIL: '邮箱格式不对，请检查一下。',
+    WEAK_PASSWORD: '密码至少 8 位。',
+    PASSWORD_TOO_LONG: '密码太长，请控制在 72 个字节以内。'
+  };
+
+  form.addEventListener('submit', async event => {
+    event.preventDefault();
+    if (busy) return;
+    const address = email.value.trim().toLowerCase();
+    const secret = password.value;
+    if (!address) return showError('请输入邮箱。', email);
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(address)) return showError('邮箱格式不对，请检查一下。', email);
+    if (!secret) return showError('请输入密码。', password);
+    if (registering && secret.length < 8) return showError('密码至少 8 位。', password);
+    if (new TextEncoder().encode(secret).length > 72) return showError('密码太长，请控制在 72 个字节以内。', password);
+    if (registering && secret !== confirm.value) return showError('两次输入的密码不一致。', confirm);
+
+    showError(''); busy = true;
+    submit.disabled = true; $('switchMode').disabled = true; submit.dataset.busy = 'true';
+    const action = registering ? 'register' : 'login';
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 20000);
+    try {
+      const response = await fetch('/api/auth/' + action, {
+        method: 'POST', credentials: 'same-origin', signal: controller.signal,
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: address, password: secret })
+      });
+      let result;
+      try { result = await response.json(); } catch { throw new Error('服务暂时没有响应，请稍后再试。'); }
+      if (!response.ok || !result.success) {
+        const code = result.error && result.error.code;
+        showError(messages[code] || (response.status === 429 ? messages.TOO_MANY_ATTEMPTS
+          : registering ? '没有注册成功，请检查邮箱和密码后再试。' : '没有登录成功，请检查邮箱和密码后再试。'));
+        return;
+      }
+      const token = result.data && result.data.token;
+      if (typeof token !== 'string' || !token) throw new Error('登录结果不完整，请稍后再试。');
+      const claimed = result.data.claimed === true;
+
+      const access = await fetch('/api/auth/workspace-access', {
+        method: 'GET', credentials: 'omit', signal: controller.signal,
+        headers: { Authorization: 'Bearer ' + token }
+      });
+      let grant;
+      try { grant = await access.json(); } catch { throw new Error('暂时无法确认工作台权限，请稍后再登录。'); }
+      if (access.status === 403) {
+        password.value = ''; confirm.value = '';
+        showError(registering ? '账号已创建，工作台还没开通，请联系管理员。' : '工作台还没开通，请联系管理员。');
+        return;
+      }
+      if (!access.ok || grant.success !== true || !grant.data || grant.data.workspace_access !== true) {
+        throw new Error('暂时无法确认工作台权限，请稍后再登录。');
+      }
+      // The server already set the session cookie (httponly, this domain only).
+      const next = new URLSearchParams(location.search).get('next');
+      const target = next && /^\/work(\/[A-Za-z0-9/_-]*)?$/.test(next) ? next : '/work';
+      if (claimed) {
+        showError('');
+        $('lede').textContent = '已接回你在无隅 AI 里的 PPT 项目和积分，正在进入工作台…';
+        setTimeout(() => location.assign(target), 1200);
+      } else {
+        location.assign(target);
+      }
+    } catch (failure) {
+      showError(failure.name === 'AbortError' ? '请求超时，请检查网络后再试。'
+        : failure.message === 'Failed to fetch' ? '网络连不上，请检查网络后再试。'
+        : failure.message || '网络出错，请稍后再试。');
+    } finally {
+      clearTimeout(timer); busy = false;
+      submit.disabled = false; $('switchMode').disabled = false; submit.dataset.busy = 'false';
+    }
+  });
+
+  setMode();
+})();
+</script>
+</body>
+</html>

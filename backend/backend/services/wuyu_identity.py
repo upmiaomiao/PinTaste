@@ -41,6 +41,62 @@ def enabled():
     return config("WUYU_IDENTITY_ENABLED", False) in (True, "true", "1", "yes")
 
 
+def standalone_user(user):
+    """op218: a PinTaste account (own email login) never asks the platform authority."""
+    return bool(getattr(user, "email", None))
+
+
+def standalone_user_id(user_id):
+    """op218: the same rule by id, for callers that only hold a user id (quota, tagging, workers)."""
+    if not user_id:
+        return False
+    try:
+        from models import db, User
+        row = db.session.get(User, user_id)
+    except Exception:
+        return False
+    return bool(row is not None and row.email)
+
+
+def claim_lookup(email, password):
+    """op218: the work account this person owned on the Q&A platform, proven by its own login.
+
+    Returns {"work_user_id": str, "work_admin": bool} only when the platform accepts this exact email
+    and password; otherwise None. Never raises to the caller's flow (registration still works when
+    the platform is down) and never keeps the platform session it had to open.
+    """
+    if not isinstance(email, str) or not isinstance(password, str) or not password:
+        return None
+    base = authority_url()
+    host = urlsplit(base).netloc
+    try:
+        with httpx.Client(trust_env=False, follow_redirects=False, timeout=10) as client:
+            response = client.post(base + "/api/auth/login", json={"email": email, "password": password},
+                                   headers={"Host": host})
+            try:
+                if response.status_code != 200 or len(response.content) > 65536:
+                    return None
+                user = response.json().get("user")
+                if not isinstance(user, dict) or user.get("active") is not True:
+                    return None
+                if user.get("account_type") != "platform" or (user.get("email") or "").strip().lower() != email:
+                    return None
+                work_user_id = user.get("work_user_id")
+                if not isinstance(work_user_id, str) or str(uuid.UUID(work_user_id)) != work_user_id:
+                    return None
+                return {"work_user_id": work_user_id, "work_admin": user.get("work_admin") is True}
+            finally:
+                # The platform answered with a fresh session; end it so the claim leaves nothing behind.
+                cookie = "; ".join(value.split(";", 1)[0] for value in response.headers.get_list("set-cookie"))
+                if cookie:
+                    try:
+                        client.post(base + "/api/auth/logout", headers={"Host": host, "Cookie": cookie})
+                    except Exception:
+                        pass
+    except Exception:
+        return None
+
+
 def shared_key():
     p = Path(str(config("WUYU_IDENTITY_BRIDGE_KEY_PATH")))
     if not p.is_absolute() or p.is_symlink() or not p.is_file():
@@ -171,7 +227,7 @@ class EffectiveUser:
 def permissions_for(user):
     if isinstance(user, EffectiveUser):
         return user._verified_identity["permissions"]
-    if not enabled():
+    if not enabled() or standalone_user(user):
         return {
             x: (x in BASIC_FEATURES or getattr(user, "role", None) == "admin")
             for x in FEATURES
@@ -343,7 +399,7 @@ def authorize_request(user, identity):
 
 
 def authorize_user(user, payload):
-    if not enabled():
+    if not enabled() or standalone_user(user):
         return user
     if terminal_metering():
         return user
@@ -359,7 +415,7 @@ def authorize_user(user, payload):
 
 
 def authorize_paid(user_id, kind, model=None):
-    if not enabled():
+    if not enabled() or standalone_user_id(user_id):
         return
     identity = lookup(work_user_id=user_id)
     required = ["work"]

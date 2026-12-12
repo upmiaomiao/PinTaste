@@ -1249,7 +1249,7 @@ class TemplateLibrary:
 
     def _run_tag_jobs(self, jobs, actor_id, required_feature='template_review'):
         """A queued claim can classify only; it never approves shared access."""
-        from .wuyu_identity import enabled, lookup, IdentityFailure
+        from .wuyu_identity import enabled, lookup, IdentityFailure, standalone_user_id
         results = []
         model_called = False
         for record in jobs:
@@ -1257,7 +1257,7 @@ class TemplateLibrary:
             try:
                 # A request snapshot or a previously queued claim cannot grant a
                 # new paid call after the initiating account has been revoked.
-                if enabled():
+                if enabled() and not standalone_user_id(actor_id):
                     identity = lookup(work_user_id=actor_id)
                     if identity['permissions'].get('work') is not True or identity['permissions'].get(required_feature) is not True:
                         raise IdentityFailure('TEMPLATE_TAG_PERMISSION_DENIED', 403)
