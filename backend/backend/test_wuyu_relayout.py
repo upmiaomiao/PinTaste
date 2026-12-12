@@ -236,6 +236,42 @@ class RelayoutTests(unittest.TestCase):
         self.assertIsNone(after['reading'])
         self.assertEqual(after['brief']['page_count'],3)
 
+    def test_picture_only_unselected_page_is_kept_without_text(self):
+        """op220: a kept page with no extractable text (only a picture) must not fail the job."""
+        from services.wuyu_template_review import choice_signature
+        from services.wuyu_pipeline import WuyuPipeline
+        presentation=Presentation(self.path)
+        for shape in list(presentation.slides[0].shapes):
+            shape._element.getparent().remove(shape._element)
+        presentation.save(self.path)
+        self.sha=hashlib.sha256(self.path.read_bytes()).hexdigest()
+        def refresh(b):
+            m=next(x for x in b['materials'] if x['id']==self.material['id']);m['sha256']=self.sha;m['bytes']=self.path.stat().st_size
+        self.service._mutate(self.project,refresh)
+        self.run_preparation([2])
+        _,body=self.service._read(self.project)
+        self.assertEqual(body['slide_specs'][0]['copy'],'')
+        def confirm_fixture(b):
+            state=apply_event(b['workflow'],{'event_id':str(uuid.uuid4()),'type':'template.selected','payload':{'template_id':'fixture-new-template'}})
+            b['workflow']=apply_event(state,{'event_id':str(uuid.uuid4()),'type':'template.choice_confirmed','payload':{'template_revision':state['template']['revision'],'source_kind':'upload'}})
+            b['template_choice']={'source_kind':'upload','source_id':'fixture-new-template','confirmed_via':'template_confirmation_ui','signature':choice_signature(b)}
+        self.service._mutate(self.project,confirm_fixture)
+        _,body=self.service._read(self.project)
+        job=WuyuWorkflowJob(project_id=self.project,action='generate_images',payload='{}',input_epoch=body['epoch'],status='running')
+        db.session.add(job);db.session.commit()
+        pipeline=WuyuPipeline(dict(self.app.config,WUYU_DEMO_MODE=True));calls=[]
+        def batch(job, plans, prepare, invoke, accept, reject, workers):
+            for number in plans:
+                plan=prepare(number);calls.append(number)
+                accept(plan,invoke(plan,pipeline,lambda:None))
+        with patch.object(self.service,'_pipeline_recipe',return_value={}), patch.object(self.service,'_model_batch',side_effect=batch), patch.object(self.service,'_model_workers',return_value=1):
+            self.service._generate_batch(job)
+        self.assertEqual(calls,[2])
+        _,body=self.service._read(self.project)
+        self.assertEqual([p['generation_status'] for p in body['workflow']['pages']],['ready']*3)
+        self.assertEqual(body['workflow']['pages'][0]['artifact']['copy'],'原稿第1页（原样保留，无可提取文字）')
+        self.assertIn('原稿第3页',body['workflow']['pages'][2]['artifact']['copy'])
+
     def test_only_selected_page_is_generated_then_three_page_export_opens(self):
         from services.wuyu_template_review import choice_signature
         from services.wuyu_pipeline import WuyuPipeline

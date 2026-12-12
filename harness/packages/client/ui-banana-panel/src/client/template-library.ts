@@ -53,7 +53,7 @@ function parseCard(value: unknown, previewUrl: (value: string) => string): Neutr
   if (string(value.review_reason, 500)) card.review_reason = value.review_reason
   if (string(value.recommendation_reason, 500)) card.recommendation_reason = value.recommendation_reason
   if (value.pages !== undefined) {
-    if (!Array.isArray(value.pages) || value.pages.length > 12) throw new TemplateRequestError(502)
+    if (!Array.isArray(value.pages) || value.pages.length > 40) throw new TemplateRequestError(502)
     card.pages = value.pages.map(page => {
       if (!object(page) || !identifier(page.id) || !Number.isSafeInteger(page.page_number) || Number(page.page_number) < 1 || !string(page.title, 200) || !string(page.layout_family, 80) || !string(page.image_url, 500)) throw new TemplateRequestError(502)
       return { id: page.id, page_number: Number(page.page_number), title: page.title, layout_family: page.layout_family, image_url: previewUrl(page.image_url) }

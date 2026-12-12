@@ -7452,7 +7452,7 @@ window.__ModuleLoader__.load({
 			if (string(value.review_reason, 500)) card.review_reason = value.review_reason;
 			if (string(value.recommendation_reason, 500)) card.recommendation_reason = value.recommendation_reason;
 			if (value.pages !== void 0) {
-				if (!Array.isArray(value.pages) || value.pages.length > 12) throw new TemplateRequestError(502);
+				if (!Array.isArray(value.pages) || value.pages.length > 40) throw new TemplateRequestError(502);
 				card.pages = value.pages.map((page) => {
 					if (!object$1(page) || !identifier(page.id) || !Number.isSafeInteger(page.page_number) || Number(page.page_number) < 1 || !string(page.title, 200) || !string(page.layout_family, 80) || !string(page.image_url, 500)) throw new TemplateRequestError(502);
 					return {

@@ -264,5 +264,8 @@ class RelayoutMixin:
             attempt = str(uuid.uuid4())
             self._event(job.project_id, 'page.generate_started', {'number': page['number'], 'attempt_id': attempt}, job)
             self._event(job.project_id, 'page.generated', {'number': page['number'], 'attempt_id': attempt,
-                'copy': body['slide_specs'][page['number'] - 1]['copy'], 'image_uri': 'artifact:' + asset['artifact_id']}, job)
+                # op220: an unchanged page is the original image itself; a picture-only page has no
+                # extractable text, but the state contract needs non-empty copy, so label it instead.
+                'copy': kept_copy if (kept_copy := body['slide_specs'][page['number'] - 1]['copy']).strip() else f"原稿第{page['number']}页（原样保留，无可提取文字）",
+                'image_uri': 'artifact:' + asset['artifact_id']}, job)
             self._sync_page(job.project_id, page['number'], body['slide_specs'][page['number'] - 1], asset['path'], epoch=job.input_epoch, job=job)

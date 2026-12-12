@@ -86,6 +86,7 @@
       - mcp__banana__list_presentation_templates
       - mcp__banana__get_presentation_template
       - mcp__banana__upload_presentation_material
+      - mcp__banana__prepare_presentation_relayout
       - mcp__banana__open_presentation_panel
       - mcp__banana__set_presentation_page_lock
       - mcp__banana__regenerate_presentation_unlocked
